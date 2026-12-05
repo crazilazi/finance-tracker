@@ -9,6 +9,13 @@ on:
       - develop
   workflow_dispatch:
 
+# One deploy at a time. A push that arrives while a deploy is running waits for
+# it instead of deploying alongside it. A running deploy is never cancelled
+# half-way; only a run that is still waiting is replaced by a newer one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
