@@ -254,7 +254,7 @@ export default function App() {
       <div style={{
         display: 'flex', flexDirection: 'column',
         alignItems: 'center', justifyContent: 'center',
-        height: '100vh', background: c.BG_BASE, color: c.TEXT_BASE
+        height: '100dvh', background: c.BG_BASE, color: c.TEXT_BASE
       }}>
         <div style={{
           width: 48, height: 48, borderRadius: '50%',
@@ -278,7 +278,7 @@ export default function App() {
     <div style={{
       display: 'flex',
       flexDirection: 'row',
-      height: '100vh',
+      height: '100dvh',
       width: '100vw',
       overflow: 'hidden',
       background: c.BG_BASE,
@@ -295,7 +295,7 @@ export default function App() {
         flexDirection: 'column',
         flex: 1,
         minWidth: 0,
-        height: '100vh',
+        height: '100dvh',
         overflow: 'hidden',
         background: 'transparent',
       }}>

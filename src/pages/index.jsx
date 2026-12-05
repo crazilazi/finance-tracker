@@ -7,7 +7,7 @@ import { LoadingOutlined } from '@ant-design/icons';
 const AppSPA = dynamic(() => import('../App'), {
   ssr: false,
   loading: () => (
-    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', background: '#0b0f19' }}>
+    <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100dvh', background: '#0b0f19' }}>
       <Spin indicator={<LoadingOutlined style={{ fontSize: 48, color: '#6366f1' }} spin />} />
     </div>
   ),

@@ -137,7 +137,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen, palette }) {
         style={{
           width: collapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH,
           flexShrink: 0,
-          height: '100vh',
+          height: '100dvh',
           background: c.BG_CARD,
           borderRight: `1px solid ${c.BORDER}`,
           display: 'flex',

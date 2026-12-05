@@ -15,7 +15,7 @@ export default function Login() {
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      minHeight: '100vh',
+      minHeight: '100dvh',
       background: 'radial-gradient(circle at top right, #1e1b4b, #0f172a 60%, #020617)',
       padding: 16,
       fontFamily: "'Inter', sans-serif"
