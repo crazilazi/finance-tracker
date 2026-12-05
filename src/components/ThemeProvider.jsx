@@ -1,4 +1,5 @@
 import React from 'react';
+import Head from 'next/head';
 import { useSelector } from 'react-redux';
 import { ConfigProvider, theme } from 'antd';
 
@@ -174,14 +175,20 @@ export default function ThemeProvider({ children }) {
   const tokens    = buildTokens(palette);
 
   return (
-    <ConfigProvider
-      theme={{
-        algorithm: isDark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-        ...tokens,
-      }}
-    >
-      {children}
-    </ConfigProvider>
+    <>
+      <Head>
+        {/* Browser toolbar and status-bar tint follow the active theme */}
+        <meta name="theme-color" content={palette.BG_BASE} key="theme-color" />
+      </Head>
+      <ConfigProvider
+        theme={{
+          algorithm: isDark ? theme.darkAlgorithm : theme.defaultAlgorithm,
+          ...tokens,
+        }}
+      >
+        {children}
+      </ConfigProvider>
+    </>
   );
 }
 
