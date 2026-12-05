@@ -1288,6 +1288,64 @@ export async function deleteImportRule(config, id, userId) {
   return { success: true, deleted: true };
 }
 
+// ---- Backup (GET /api/backup; shaped by utils/backupFormat.mjs) ----------------
+
+/**
+ * Every row the user owns, with real amounts, as plain recordsets:
+ * { username, categories, expenses, goals, loans, prepayments, importRules,
+ *   archivedExpenses, settings }.
+ * ImportRules (migration 009) and Expenses_Archive (created by
+ * scripts/archive-old-expenses.js) are read only when they exist, so a backup
+ * does not depend on either.
+ */
+export async function getBackupData(config, userId) {
+  const pool = await getPool(config);
+  const byUser = (sql) => {
+    const r = pool.request();
+    r.input('userId', mssql.UniqueIdentifier, userId);
+    return r.query(sql).then(res => res.recordset);
+  };
+
+  const [tables] = await byUser(`
+    SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
+           (SELECT username FROM Users WHERE id = @userId) AS username
+  `);
+
+  const [categories, expenses, goals, loans, prepayments, importRules, archivedExpenses, settings] = await Promise.all([
+    byUser(`
+      SELECT c.id, c.name, t.name AS type, c.icon, c.color, c.is_recurring, c.archived,
+             c.default_amount, c.budget_amount, c.cadence, c.card_statement_day, c.card_due_day
+      FROM Categories c JOIN Types t ON t.id = c.type_id
+      WHERE c.user_id = @userId ORDER BY c.name, t.name`),
+    byUser(`
+      SELECT e.id, e.month, e.category_id, t.name AS type, e.amount, e.notes, e.sheet, e.paid_at
+      FROM Expenses e JOIN Types t ON t.id = e.type_id
+      WHERE e.user_id = @userId ORDER BY e.month, e.id`),
+    byUser(`
+      SELECT id, name, category_id, target_amount, target_month, expected_annual_rate, starting_amount, created_at
+      FROM SavingsGoals WHERE user_id = @userId ORDER BY created_at, id`),
+    byUser(`
+      SELECT id, name, category_id, principal, annual_rate, tenure_months, start_month, emi_amount, created_at
+      FROM Loans WHERE user_id = @userId ORDER BY created_at, id`),
+    byUser(`
+      SELECT p.id, p.loan_id, p.month, p.amount, p.mode, p.created_at
+      FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id
+      WHERE l.user_id = @userId ORDER BY p.month, p.id`),
+    tables.importRules
+      ? byUser('SELECT id, pattern, category_id, created_at FROM ImportRules WHERE user_id = @userId ORDER BY pattern')
+      : [],
+    tables.archive
+      ? byUser(`
+          SELECT a.id, a.month, a.category_id, t.name AS type, a.amount, a.notes, a.sheet, a.paid_at, a.archived_at
+          FROM Expenses_Archive a JOIN Types t ON t.id = a.type_id
+          WHERE a.user_id = @userId ORDER BY a.month, a.id`)
+      : [],
+    getUserSettings(config, userId),
+  ]);
+
+  return { username: tables.username, categories, expenses, goals, loans, prepayments, importRules, archivedExpenses, settings };
+}
+
 // ---- Savings goals ---------------------------------------------------------
 
 function shapeGoal(row) {

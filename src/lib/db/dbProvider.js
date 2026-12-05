@@ -68,6 +68,7 @@ export const updateCategory = wrap(mssqlProvider.updateCategory);
 export const deleteCategory = wrap(mssqlProvider.deleteCategory);
 export const mergeCategories = wrap(mssqlProvider.mergeCategories);
 
+export const getBackupData = wrap(mssqlProvider.getBackupData);
 export const getImportRules = wrap(mssqlProvider.getImportRules);
 export const saveImportRule = wrap(mssqlProvider.saveImportRule);
 export const deleteImportRule = wrap(mssqlProvider.deleteImportRule);
