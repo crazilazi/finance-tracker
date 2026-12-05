@@ -4,6 +4,7 @@ import { Card, Table, Input, InputNumber, Select, Switch, Button, Popover, Popco
 import { PlusOutlined, MergeCellsOutlined, DeleteOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
 import useViewport from '../../../hooks/useViewport';
 import { selectCan, setUnlockPromptOpen } from '../../expenses/expensesSlice';
+import { cardDaysLabel } from '../../../utils/cardCategory';
 
 const { Option } = Select;
 
@@ -13,6 +14,67 @@ const TYPE_COLORS = { Expense: 'red', EMI: 'blue', Saving: 'green', Income: 'cya
 const SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const monthLabel = (m) => m ? `${SHORT[parseInt(m.split('-')[1], 10) - 1]} ${m.split('-')[0].slice(2)}` : '—';
 const normKey = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+const sameDay = (a, b) => (a ?? null) === (b ?? null);
+
+/**
+ * Statement day and due day of a credit card category, edited in a popover.
+ * `onSave` gets { card_statement_day, card_due_day } (null clears a day).
+ */
+function CardDays({ record, onSave }) {
+  const [open, setOpen] = useState(false);
+  const [statementDay, setStatementDay] = useState(null);
+  const [dueDay, setDueDay] = useState(null);
+  const label = cardDaysLabel(record);
+
+  const onOpenChange = (next) => {
+    if (next) {
+      setStatementDay(record.card_statement_day ?? null);
+      setDueDay(record.card_due_day ?? null);
+    }
+    setOpen(next);
+  };
+  const save = (statement, due) => {
+    setOpen(false);
+    if (sameDay(statement, record.card_statement_day) && sameDay(due, record.card_due_day)) return;
+    onSave({ card_statement_day: statement ?? null, card_due_day: due ?? null });
+  };
+  const dayInput = (value, onChange, text) => (
+    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+      <span>{text}</span>
+      <InputNumber size="small" min={1} max={31} precision={0} controls={false} value={value} onChange={onChange}
+        onPressEnter={() => save(statementDay, dueDay)} placeholder="1–31" style={{ width: 80 }} />
+    </label>
+  );
+
+  return (
+    <Popover
+      trigger="click"
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`Credit card days · ${record.name}`}
+      content={
+        <div style={{ width: 250, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {dayInput(statementDay, setStatementDay, 'Statement day')}
+          {dayInput(dueDay, setDueDay, 'Due day')}
+          <div className="text-xs text-gray-400">
+            Day of the month. A due day adds this card to Upcoming on the dashboard (29 to 31 are shown on the 28th).
+            Either day makes the category count as a credit card in Insights, alerts and the simulator.
+          </div>
+          <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+            {label && <Button size="small" onClick={() => save(null, null)}>Not a card</Button>}
+            <Button size="small" type="primary" onClick={() => save(statementDay, dueDay)}>Save</Button>
+          </div>
+        </div>
+      }
+    >
+      <Button size="small" type="text" aria-label={`Credit card days of ${record.name}`} title={label ? 'Change card days' : 'Set a statement day or due day'}
+        style={{ padding: '0 4px', opacity: record.archived ? 0.5 : 1 }}>
+        {label ? `💳 ${label}` : <span className="text-gray-500">—</span>}
+      </Button>
+    </Popover>
+  );
+}
 
 export default function CategoryManagerTab() {
   const dispatch = useDispatch();
@@ -179,6 +241,11 @@ export default function CategoryManagerTab() {
       render: (_, record) => editableNumber(record, 'budget_amount'),
     },
     {
+      title: <Tooltip title="For credit card categories: the day of the month the statement is made and the day the bill is due">Card</Tooltip>,
+      key: 'card', width: 190, responsive: ['md'],
+      render: (_, record) => <CardDays record={record} onSave={patch => update(record.id, patch)} />,
+    },
+    {
       title: 'Used', key: 'used', width: 170, responsive: ['md'],
       sorter: (a, b) => a.usage_count - b.usage_count,
       render: (_, r) => (
@@ -251,7 +318,7 @@ export default function CategoryManagerTab() {
           size="small"
           pagination={{ pageSize: 50, hideOnSinglePage: true }}
           rowSelection={{ selectedRowKeys: selected, onChange: setSelected }}
-          scroll={{ x: 720 }}
+          scroll={{ x: 900 }}
           className="dark-table"
           locale={{ emptyText: <div className="text-gray-500">No categories yet. Add one above or record an expense.</div> }}
         />

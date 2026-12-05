@@ -63,7 +63,7 @@ export default function UpcomingCard() {
       {empty ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <span className="text-sm text-gray-400">
-            Nothing due soon. Yearly items are detected from your history; add card due days or budgets in Categories.
+            Nothing due soon. Yearly items are detected from your history; add a card&apos;s due day (Card column) or budgets in Categories.
           </span>
           <Button size="small" onClick={() => dispatch(setCurrentPage('categories'))}>Categories</Button>
         </div>

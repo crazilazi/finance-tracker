@@ -276,7 +276,7 @@ export default function SimulatorTab() {
 
               {simSource === 'cc' && cardCategoryNames.length === 0 && (
                 <div className="p-3 bg-white/5 border border-dashed border-dark-border rounded-xl text-xs text-gray-300">
-                  No credit card categories found, so there is nothing to invest. A category counts as a card when its name contains &quot;CC&quot; or &quot;Credit Card&quot;.
+                  No credit card categories found, so there is nothing to invest. A category counts as a card when its name contains &quot;CC&quot; or &quot;Credit Card&quot;, or when it has a statement or due day in the Card column of Categories.
                 </div>
               )}
 
