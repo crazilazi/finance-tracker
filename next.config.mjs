@@ -102,6 +102,20 @@ const runtimeCaching = [
   },
 ];
 
+// Build assets the service worker must not precache. Passing `exclude` replaces
+// the plugin's own default list, so its three entries are repeated first.
+//
+// The last one is ours: Next writes dynamic-css-manifest.json next to the build
+// (Pages Router + webpack + production) but never serves it, so its precache
+// URL is a 404. Workbox fails the whole install when any precache request
+// fails, which left the app with no working service worker at all.
+const precacheExclude = [
+  /\/_next\/static\/.*(?<!\.p)\.woff2/,
+  /\.map$/,
+  /^manifest.*\.js$/,
+  /^dynamic-css-manifest\.json$/,
+];
+
 const withPWA = withPWAInit({
   dest: "public",
   disable: process.env.NODE_ENV === "development",
@@ -109,7 +123,7 @@ const withPWA = withPWAInit({
   skipWaiting: true,
   cacheOnFrontEndNav: false,
   extendDefaultRuntimeCaching: false,
-  workboxOptions: { runtimeCaching },
+  workboxOptions: { runtimeCaching, exclude: precacheExclude },
 });
 
 export default withPWA(nextConfig);
