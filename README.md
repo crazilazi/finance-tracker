@@ -208,6 +208,13 @@ npm run dev
 ```
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
+### Tests
+Unit tests for the calculation code (anomalies, alerts, health score, insights, the quick-add parser) run on Node's built-in test runner, with no extra dependency:
+```bash
+npm test
+```
+The deploy workflow runs them after the build.
+
 ---
 
 ## ☁️ Deploying to Azure App Service

@@ -11,7 +11,8 @@ import {
   StockOutlined,
   PieChartOutlined
 } from '@ant-design/icons';
-import { getMonthlyTotals, getCategoryTotals, mean, stdDev } from '../../../utils/financeEngine';
+import { computeInsights } from '../../../utils/insights';
+import { flaggedCardNames } from '../../../utils/cardCategory';
 import BoldText from '../../../components/ui/BoldText';
 import { apiFetch } from '../../../lib/apiClient';
 
@@ -21,6 +22,7 @@ export default function InsightsTab() {
   const [loaded, setLoaded] = useState(null);
   const hideAmounts = useSelector(state => state.expenses.hideAmounts);
   const privacyMode = useSelector(state => state.expenses.privacy.mode);
+  const categories = useSelector(state => state.expenses.categories);
 
   useEffect(() => {
     // Full dataset in the current privacy mode. apiFetch attaches the unlock
@@ -42,51 +44,15 @@ export default function InsightsTab() {
     return <div className="text-center text-gray-400 py-10">No data available to calculate insights.</div>;
   }
 
-  const months = [...new Set(rawData.map(d => d.month))].sort();
-  const monthlyTotals = getMonthlyTotals(rawData);
-  const totalSpend = rawData.reduce((sum, d) => sum + (d.amount || 0), 0);
+  // Card categories: a statement or due day on the category, or a card-like name.
+  const {
+    topCatName, topCatAmt, topCatPct, trajectoryDiff, mostVolatileCat, maxStdDev,
+    savingsRate: overallSavingsRate, savingsBase, cardSpend: ccSpend, cardRatio: ccRatio,
+    emiSpend, emiRatio, maxSpikePct, maxSpikeMonth, bufferMonths,
+  } = computeInsights(rawData, { cardCategories: flaggedCardNames(categories) });
 
-  // 1. Top Category
-  const catTotals = getCategoryTotals(rawData);
-  const topCatName = catTotals[0]?.[0] || 'N/A';
-  const topCatAmt = catTotals[0]?.[1] || 0;
-  const topCatPct = totalSpend > 0 ? ((topCatAmt / totalSpend) * 100).toFixed(1) : 0;
-
-  // 2. Spending Trajectory (Half 1 vs Half 2)
-  const halfCount = Math.floor(months.length / 2);
-  const firstHalfMonths = months.slice(0, halfCount);
-  const secondHalfMonths = months.slice(halfCount);
-  
-  const firstHalfAvg = firstHalfMonths.length
-    ? firstHalfMonths.reduce((sum, m) => sum + (monthlyTotals[m]?.total || 0), 0) / firstHalfMonths.length
-    : 0;
-  const secondHalfAvg = secondHalfMonths.length
-    ? secondHalfMonths.reduce((sum, m) => sum + (monthlyTotals[m]?.total || 0), 0) / secondHalfMonths.length
-    : 0;
-
-  const trajectoryDiff = firstHalfAvg > 0 ? ((secondHalfAvg - firstHalfAvg) / firstHalfAvg) * 100 : 0;
   const trajectoryDir = trajectoryDiff > 0 ? 'increase' : 'decrease';
 
-  // 3. Volatility (Max StdDev Category)
-  const categories = [...new Set(rawData.map(d => d.category))];
-  let mostVolatileCat = 'N/A';
-  let maxStdDev = 0;
-  
-  categories.forEach(cat => {
-    const catAmounts = rawData.filter(d => d.category === cat).map(d => d.amount);
-    if (catAmounts.length >= 3) {
-      const dev = stdDev(catAmounts);
-      if (dev > maxStdDev) {
-        maxStdDev = dev;
-        mostVolatileCat = cat;
-      }
-    }
-  });
-
-  // 4. Savings Rate Benchmark
-  const totalSaving = rawData.filter(d => d.type === 'Saving').reduce((s, d) => s + d.amount, 0);
-  const overallSavingsRate = totalSpend > 0 ? (totalSaving / totalSpend) * 100 : 0;
-  
   let savingsTagColor = 'red';
   let savingsStatus = 'Low';
   if (overallSavingsRate >= 15) {
@@ -97,36 +63,6 @@ export default function InsightsTab() {
     savingsStatus = 'Healthy';
   }
 
-  // 5. CC Burden
-  const ccSpend = rawData
-    .filter(d => d.category.toLowerCase().includes('cc') || d.category.toLowerCase().includes('credit'))
-    .reduce((s, d) => s + d.amount, 0);
-  const ccRatio = totalSpend > 0 ? (ccSpend / totalSpend) * 100 : 0;
-
-  // 6. EMI Burden Load
-  const emiSpend = rawData.filter(d => d.type === 'EMI').reduce((s, d) => s + d.amount, 0);
-  const emiRatio = totalSpend > 0 ? (emiSpend / totalSpend) * 100 : 0;
-
-  // 7. Month-over-Month Max Spike
-  let maxSpikePct = 0;
-  let maxSpikeMonth = 'N/A';
-  const monthTotalsList = months.map(m => monthlyTotals[m].total);
-  for (let i = 1; i < months.length; i++) {
-    const prev = monthTotalsList[i - 1];
-    const curr = monthTotalsList[i];
-    if (prev > 0) {
-      const pct = ((curr - prev) / prev) * 100;
-      if (pct > maxSpikePct) {
-        maxSpikePct = pct;
-        maxSpikeMonth = months[i];
-      }
-    }
-  }
-
-  // 8. Financial Buffer
-  const monthlyAvgOutflow = months.length ? totalSpend / months.length : 0;
-  const bufferMonths = monthlyAvgOutflow > 0 ? totalSaving / monthlyAvgOutflow : 0;
-
   const formatINR = (num) => hideAmounts ? '₹•••••' : '₹' + Math.round(num).toLocaleString('en-IN');
 
   const insightsList = [
@@ -134,7 +70,7 @@ export default function InsightsTab() {
       title: 'Top Category Spend',
       icon: <PieChartOutlined className="text-xl text-indigo-400" />,
       body: `Your single largest cumulative expense is **${topCatName}**, which totals **${formatINR(topCatAmt)}**.`,
-      tag: `${topCatPct}% of total budget`,
+      tag: `${topCatPct.toFixed(1)}% of total outflow`,
       color: 'blue'
     },
     {
@@ -147,7 +83,9 @@ export default function InsightsTab() {
     {
       title: 'Savings Benchmark',
       icon: <SafetyOutlined className="text-xl text-green-400" />,
-      body: `Your cumulative savings rate is **${overallSavingsRate.toFixed(1)}%** of all tracked cash outflows.`,
+      body: savingsBase === 'income'
+        ? `You have saved **${overallSavingsRate.toFixed(1)}%** of all the income you recorded.`
+        : `Your savings are **${overallSavingsRate.toFixed(1)}%** of all tracked cash outflows. Record income to see this as a share of income.`,
       tag: `${savingsStatus} (${overallSavingsRate.toFixed(0)}%)`,
       color: savingsTagColor
     },

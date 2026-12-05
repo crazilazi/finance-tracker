@@ -345,17 +345,33 @@ export async function getAnalytics(config, params, userId, privacy = REAL) {
     openingBalance = obResult.recordset[0]?.bal || 0;
   }
 
-  const [usual, budgetStatus] = await Promise.all([
+  const [usual, budgetStatus, cardCategories] = await Promise.all([
     getUsualCategories(pool, userId, currentMonthStr()),
     getBudgetStatus(pool, userId, currentMonthStr(), privacy),
+    getCardCategoryNames(pool, userId),
   ]);
 
   return {
     monthlyTotals, months, categoryTotals, categoryMatrix, allCategories, allYears, allMonths, openingBalance,
     usualCategories: usual.map(c => c.name),
     budgetStatus,
+    cardCategories,
     rawForAnomalies: anomalyRaw.recordset,
   };
+}
+
+/**
+ * Names of the categories set up as credit cards (a statement day or a due day).
+ * Archived ones are included: their past rows are still card spending.
+ */
+async function getCardCategoryNames(pool, userId) {
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query(`
+    SELECT name FROM Categories
+    WHERE user_id = @userId AND (card_due_day IS NOT NULL OR card_statement_day IS NOT NULL)
+  `);
+  return res.recordset.map(r => r.name);
 }
 
 /** Spent vs budget for every category that has a budget, for one month. */

@@ -15,6 +15,7 @@ import {
 } from 'chart.js';
 import { updateSimulatorState } from '../simulatorSlice';
 import BoldText from '../../../components/ui/BoldText';
+import { cardMatcher, flaggedCardNames } from '../../../utils/cardCategory';
 
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, Title, Tooltip, Legend, Filler);
 
@@ -31,7 +32,8 @@ const COLORS = {
 export default function SimulatorTab() {
   const dispatch = useDispatch();
   const analytics = useSelector(state => state.expenses.analytics || {});
-  const { monthlyTotals = {}, months = [] } = analytics;
+  const { monthlyTotals = {}, months = [], categoryMatrix } = analytics;
+  const categories = useSelector(state => state.expenses.categories);
   const theme = useSelector(state => state.expenses.theme);
   
   // Get simulator settings
@@ -51,6 +53,15 @@ export default function SimulatorTab() {
     const [y, mo] = m.split('-');
     const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     return months[parseInt(mo) - 1] + ' ' + y.slice(2);
+  };
+
+  // What actually went to credit cards each month: the card categories' cells
+  // of the month × category matrix.
+  const isCard = cardMatcher(flaggedCardNames(categories));
+  const cardCategoryNames = (categoryMatrix?.categories || []).filter(isCard);
+  const cardTotalFor = (m) => {
+    const row = categoryMatrix?.values?.[m] || {};
+    return cardCategoryNames.reduce((s, name) => s + (row[name] || 0), 0);
   };
 
   // ── Calculation Helper ──
@@ -81,8 +92,7 @@ export default function SimulatorTab() {
         const expensesTotal = mData.Expense || 0;
         pt = expensesTotal * (simTrimPct / 100);
       } else if (simSource === 'cc') {
-        // Approximate CC as 20% of expenses if backend doesn't provide it
-        pt = (mData.Expense || 0) * 0.2;
+        pt = cardTotalFor(m);
       } else if (simSource === 'fixed') {
         pt = simCustomAmt;
       }
@@ -263,6 +273,12 @@ export default function SimulatorTab() {
                   <Option value="fixed">💵 Fixed Monthly SIP</Option>
                 </Select>
               </div>
+
+              {simSource === 'cc' && cardCategoryNames.length === 0 && (
+                <div className="p-3 bg-white/5 border border-dashed border-dark-border rounded-xl text-xs text-gray-300">
+                  No credit card categories found, so there is nothing to invest. A category counts as a card when its name contains &quot;CC&quot; or &quot;Credit Card&quot;.
+                </div>
+              )}
 
               {/* Trim Slider (Conditional) */}
               {simSource === 'trim' && (
