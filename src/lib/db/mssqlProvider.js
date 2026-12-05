@@ -761,6 +761,178 @@ export async function bulkSyncExpenses(config, items, userId, { insertOnly = fal
   return { success: true, updated, merged, skipped };
 }
 
+// ---- Entry history (Expenses_Audit, written by trg_Expenses_Audit) -------------
+//
+// The trigger stores the row as it was after each insert and update, and as it
+// was when deleted. audit_timestamp is GETDATE(), which is UTC on Azure SQL
+// Database; the driver reads it as UTC (useUTC, on by default).
+
+const HISTORY_LIMIT = 200;
+const DELETED_LIMIT = 200;
+
+const AUDIT_COLUMNS = `
+    a.audit_id AS auditId, a.audit_action AS action, a.audit_timestamp AS at, a.id AS uuid,
+    a.month, a.category_id AS categoryId, c.name AS category, t.name AS type,
+    a.amount, a.notes AS tags, a.sheet, a.paid_at AS paidAt`;
+
+const shapeVersion = (r) => ({
+  ...r,
+  amount: num(r.amount),
+  at: r.at ? new Date(r.at).toISOString() : null,
+  paidAt: r.paidAt ? new Date(r.paidAt).toISOString() : null,
+});
+
+/** Expenses_Archive exists only after scripts/archive-old-expenses.js has been used. */
+async function hasArchiveTable(pool) {
+  const res = await pool.request().query(`SELECT OBJECT_ID('Expenses_Archive', 'U') AS id`);
+  return !!res.recordset[0]?.id;
+}
+
+/**
+ * Every recorded version of one entry, newest first (at most HISTORY_LIMIT):
+ * { exists, total, versions }. `exists` says whether the entry is still there;
+ * `total` counts all versions, so the caller can tell when the list is cut off.
+ * The audit table has no foreign keys, so a version's category may be gone
+ * (category: null). Real amounts and notes: serve to an unlocked tab only.
+ */
+export async function getExpenseHistory(config, uuid, userId) {
+  const pool = await getPool(config);
+  const bind = (req) => {
+    req.input('id', mssql.UniqueIdentifier, uuid);
+    req.input('userId', mssql.UniqueIdentifier, userId);
+    return req;
+  };
+
+  const list = bind(pool.request());
+  list.input('limit', mssql.Int, HISTORY_LIMIT);
+  const versions = (await list.query(`
+    SELECT TOP (@limit) ${AUDIT_COLUMNS}
+    FROM Expenses_Audit a
+    LEFT JOIN Categories c ON c.id = a.category_id AND c.user_id = a.user_id
+    LEFT JOIN Types t ON t.id = a.type_id
+    WHERE a.id = @id AND a.user_id = @userId
+    ORDER BY a.audit_timestamp DESC
+  `)).recordset.map(shapeVersion);
+
+  const state = (await bind(pool.request()).query(`
+    SELECT (SELECT COUNT(*) FROM Expenses_Audit WHERE id = @id AND user_id = @userId) AS total,
+           (SELECT COUNT(*) FROM Expenses WHERE id = @id AND user_id = @userId) AS present
+  `)).recordset[0];
+
+  return { exists: state.present > 0, total: state.total, versions };
+}
+
+/**
+ * Deleted entries that can be looked at and restored, newest first (at most
+ * DELETED_LIMIT): the last recorded state of every row that is no longer in
+ * Expenses. Left out: rows moved to Expenses_Archive (the archive script
+ * brings those back) and rows whose category no longer exists (there is
+ * nothing to restore them into). `occupied` is true when the month and
+ * category have an entry again, so a restore would be refused.
+ */
+export async function getDeletedExpenses(config, userId) {
+  const pool = await getPool(config);
+  const archive = await hasArchiveTable(pool);
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('limit', mssql.Int, DELETED_LIMIT);
+  const res = await req.query(`
+    SELECT TOP (@limit) ${AUDIT_COLUMNS},
+      (SELECT COUNT(*) FROM Expenses o
+       WHERE o.user_id = a.user_id AND o.month = a.month AND o.category_id = a.category_id) AS occupied
+    FROM Expenses_Audit a
+    JOIN Categories c ON c.id = a.category_id AND c.user_id = a.user_id
+    JOIN Types t ON t.id = c.type_id
+    WHERE a.user_id = @userId AND a.audit_action = 'DELETE'
+      AND NOT EXISTS (SELECT 1 FROM Expenses e WHERE e.id = a.id)
+      AND NOT EXISTS (
+        SELECT 1 FROM Expenses_Audit n
+        WHERE n.id = a.id AND n.audit_action = 'DELETE' AND n.audit_timestamp > a.audit_timestamp)
+      ${archive ? 'AND NOT EXISTS (SELECT 1 FROM Expenses_Archive x WHERE x.id = a.id)' : ''}
+    ORDER BY a.audit_timestamp DESC
+  `);
+  return res.recordset.map(r => ({ ...shapeVersion(r), occupied: r.occupied > 0 }));
+}
+
+/**
+ * Puts a deleted entry back as it was when deleted, with its old id, from the
+ * DELETE row `auditId` of the audit table. The type is the category's current
+ * type. Refused with 409 when the entry is already back, was archived, its
+ * category is gone, or the month and category have another entry by now.
+ * The insert is itself recorded by the trigger, so history shows the restore.
+ */
+export async function restoreDeletedExpense(config, auditId, userId) {
+  const pool = await getPool(config);
+  const archive = await hasArchiveTable(pool);
+  let found = null;
+  try {
+    return await withTransaction(pool, async (tx) => {
+      const read = new mssql.Request(tx);
+      read.input('auditId', mssql.UniqueIdentifier, auditId);
+      read.input('userId', mssql.UniqueIdentifier, userId);
+      found = (await read.query(`
+        SELECT ${AUDIT_COLUMNS}
+        FROM Expenses_Audit a
+        LEFT JOIN Categories c ON c.id = a.category_id AND c.user_id = a.user_id
+        LEFT JOIN Types t ON t.id = c.type_id
+        WHERE a.audit_id = @auditId AND a.user_id = @userId AND a.audit_action = 'DELETE'
+      `)).recordset[0];
+      if (!found) throw httpError(404, 'Deleted entry not found');
+      if (!found.category) throw httpError(409, 'The category this entry belonged to no longer exists, so it cannot be restored.');
+
+      const req = new mssql.Request(tx);
+      req.input('auditId', mssql.UniqueIdentifier, auditId);
+      req.input('userId', mssql.UniqueIdentifier, userId);
+      const res = await req.query(`
+        DECLARE @id UNIQUEIDENTIFIER, @month VARCHAR(7), @categoryId UNIQUEIDENTIFIER;
+        SELECT @id = id, @month = month, @categoryId = category_id
+        FROM Expenses_Audit WHERE audit_id = @auditId AND user_id = @userId;
+
+        DECLARE @outcome VARCHAR(10) = 'restored';
+        -- UPDLOCK + HOLDLOCK: two restores of the same entry serialise here
+        IF EXISTS (SELECT 1 FROM Expenses WITH (UPDLOCK, HOLDLOCK) WHERE id = @id)
+        BEGIN
+          SET @outcome = 'present';
+        END
+        ${archive ? `ELSE IF EXISTS (SELECT 1 FROM Expenses_Archive WHERE id = @id)
+        BEGIN
+          SET @outcome = 'archived';
+        END` : ''}
+        ELSE IF EXISTS (SELECT 1 FROM Expenses WITH (UPDLOCK, HOLDLOCK)
+                        WHERE user_id = @userId AND month = @month AND category_id = @categoryId)
+        BEGIN
+          SET @outcome = 'occupied';
+        END
+        ELSE
+        BEGIN
+          INSERT INTO Expenses (id, user_id, category_id, type_id, month, amount, notes, sheet, paid_at)
+          SELECT a.id, a.user_id, a.category_id, c.type_id, a.month, a.amount, a.notes, a.sheet, a.paid_at
+          FROM Expenses_Audit a
+          JOIN Categories c ON c.id = a.category_id AND c.user_id = a.user_id
+          WHERE a.audit_id = @auditId AND a.user_id = @userId;
+        END
+
+        SELECT @outcome AS outcome;
+      `);
+
+      const outcome = res.recordset[0]?.outcome;
+      if (outcome === 'present') throw httpError(409, 'This entry is already back in your entries.');
+      if (outcome === 'archived') throw httpError(409, 'This entry was moved to the archive. Bring archived rows back with scripts/archive-old-expenses.js.');
+      if (outcome === 'occupied') throw duplicateEntryError(found);
+
+      const v = shapeVersion(found);
+      return {
+        success: true,
+        restored: withPaid({ uuid: v.uuid, month: v.month, category: v.category, type: v.type, amount: v.amount, tags: v.tags, sheet: v.sheet, paidAt: v.paidAt }),
+      };
+    });
+  } catch (err) {
+    // Lost a race with a new entry for the same month and category
+    if (isUniqueViolation(err) && found) throw duplicateEntryError(found);
+    throw err;
+  }
+}
+
 // ---- Users -----------------------------------------------------------------
 
 /**

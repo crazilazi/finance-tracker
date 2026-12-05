@@ -37,6 +37,8 @@ A state-of-the-art, highly intuitive user-scoped financial analytics platform bu
 - **Descending Index Splicing**: Splicing algorithms sort indices descending to preserve data integrity and prevent mid-operation index shifting.
 - **Specific Year & Month Controls**: Control bar dropdowns for filtering table records by exact Year and Month.
 - **Chart Click Drill-Downs**: Click any slice on the Category Doughnut chart or any bar on the Monthly Overview chart to instantly filter the Data Table and jump to those specific entries.
+- **Entry history**: the clock button on a row lists everything recorded about that entry, newest first: when it was created, each change with the old and new value (amount, category, month, type, notes, paid state), deletion and restore. It reads the `Expenses_Audit` table that the database trigger has always filled, so it also covers changes made before this view existed. Saves that changed nothing are left out.
+- **Deleted entries**: the **Deleted** button lists entries you deleted (the latest 200) and puts one back with **Restore**, exactly as it was, with its old id and paid state. Restore is refused when the month and category have an entry again. Not listed: years moved out by the archive script, and entries whose category was deleted or merged away. Both views show real amounts, so they need an unlocked tab.
 
 ### 🗄️ 7. Relational SQL Server Backend
 - **Schema**: `Users`, `Types`, `Categories` (per user), `Expenses`, and an `Expenses_Audit` table populated by a trigger on every insert, update, and delete. Schema lives in `scripts/migrate.sql` and migrates the legacy flat `Expenses` table automatically.

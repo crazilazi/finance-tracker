@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Card, Table, Input, InputNumber, Select, AutoComplete, Button, Popconfirm, Tag, App, Tooltip } from 'antd';
-import { SearchOutlined, EditOutlined, DeleteOutlined, UndoOutlined, CopyOutlined, ExportOutlined, CheckOutlined, ClockCircleOutlined } from '@ant-design/icons';
+import { SearchOutlined, EditOutlined, DeleteOutlined, UndoOutlined, CopyOutlined, ExportOutlined, CheckOutlined, ClockCircleOutlined, HistoryOutlined, RestOutlined } from '@ant-design/icons';
 import {
   setTableFilters,
   setSort,
@@ -15,6 +15,8 @@ import useViewport from '../../../hooks/useViewport';
 import { exportExpensesToExcel, formatMonthLabel } from '../../../utils/exportExpenses';
 import ThisMonthCard from '../../dashboard/components/ThisMonthCard';
 import PaidTag from '../../../components/ui/PaidTag';
+import EntryHistoryModal from './EntryHistoryModal';
+import DeletedEntriesModal from './DeletedEntriesModal';
 
 const { Option } = Select;
 const TYPES = ['Expense', 'EMI', 'Saving', 'Income'];
@@ -41,6 +43,9 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
   const requireUnlock = (fn) => (...args) => { if (!can.edit) { dispatch(setUnlockPromptOpen(true)); return; } fn(...args); };
 
   const [selectedRowKeys, setSelectedRowKeys] = useState([]);
+  // Entry history and deleted entries (both read the audit table; unlocked tabs only)
+  const [historyEntry, setHistoryEntry] = useState(null);
+  const [deletedOpen, setDeletedOpen] = useState(false);
   const { isMobile } = useViewport();
 
   // ── Inline editing ────────────────────────────────────────────────────────
@@ -368,7 +373,7 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
     {
       title: 'Actions',
       key: 'actions',
-      width: 100,
+      width: 140,
       render: (_, record) => (
         <div className="flex gap-2">
           <Button
@@ -377,6 +382,14 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
             onClick={requireUnlock(() => onEdit(record))}
             className="hover:bg-gray-800"
             title="Open in editor"
+          />
+          <Button
+            type="text"
+            icon={<HistoryOutlined className="text-gray-400 hover:text-indigo-400" />}
+            onClick={requireUnlock(() => setHistoryEntry({ uuid: record.uuid, category: record.category, month: record.month }))}
+            className="hover:bg-gray-800"
+            title="History of this entry"
+            aria-label={`History of ${record.category} ${formatMonthLabel(record.month)}`}
           />
           <Popconfirm
             title="Delete Expense?"
@@ -482,6 +495,12 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
               style={{ background: 'rgba(16,185,129,0.1)', border: '1px solid rgba(16,185,129,0.3)', color: '#10b981', borderRadius: 8, height: 34 }}>
               {!isMobile && 'Export'}
             </Button>
+            <Button type="default" icon={<RestOutlined />} onClick={requireUnlock(() => setDeletedOpen(true))}
+              title={can.edit ? 'Deleted entries: look at them or restore them' : 'Unlock to see deleted entries'}
+              aria-label="Deleted entries"
+              style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid #374151', color: '#f3f4f6', borderRadius: 8, height: 34 }}>
+              {!isMobile && 'Deleted'}
+            </Button>
             {!isMobile && <span className="text-xs text-gray-500" style={{ marginLeft: 'auto' }}>{can.edit ? 'Tip: click any amount, category, type or note to edit it in place.' : can.mode === 'demo' ? 'Demo data is showing. Unlock to make changes.' : 'Amounts are hidden. Unlock to edit existing rows.'}</span>}
           </div>
         </div>
@@ -493,7 +512,7 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
           rowKey="uuid"
           rowSelection={rowSelection}
           loading={tableLoading}
-          scroll={{ x: 760 }}
+          scroll={{ x: 800 }}
           pagination={{
             current: dataPage,
             pageSize: pageSize,
@@ -677,6 +696,9 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
           );
         })()}
       </Card>
+
+      <EntryHistoryModal entry={can.edit ? historyEntry : null} onClose={() => setHistoryEntry(null)} />
+      <DeletedEntriesModal open={deletedOpen && can.edit} onClose={() => setDeletedOpen(false)} />
     </div>
   );
 }
