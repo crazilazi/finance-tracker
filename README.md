@@ -178,6 +178,14 @@ node scripts/dedupe-expenses.js --fix        # per group: add together, keep one
 
 `008_sessions.sql` makes sessions revocable. The app requires it: until it is applied, every signed-in request and sign-in itself fail with a server error. Apply migrations before deploying the code that needs them.
 
+**Archiving old years.** To stop older entries counting anywhere in the app, move them to an `Expenses_Archive` table. Run it with the admin connection:
+```bash
+node scripts/archive-old-expenses.js --before 2025-01           # show what would move, change nothing
+node scripts/archive-old-expenses.js --before 2025-01 --apply   # move them, after a typed confirmation
+node scripts/archive-old-expenses.js --restore --apply          # put every archived row back
+```
+Totals, charts and the opening balance then start from zero at the cut-off month. Savings goals linked to a category absorb its archived total into their starting amount, so their progress does not change. The move is one transaction, rows keep their ids, and a restore reverses it exactly. A restore refuses if you have since added an entry for an archived month and category, or deleted a category that archived rows use; archive unused categories instead of deleting them.
+
 **A least-privilege login for the app.** The app only reads and writes rows, so it should not connect as the server admin. With the admin `DATABASE_URL` in your local `.env`, run:
 ```bash
 node scripts/create-app-db-user.js
