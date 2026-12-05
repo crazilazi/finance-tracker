@@ -59,6 +59,11 @@ export default function DashboardTab() {
     openingBalance = 0,
   } = analytics;
 
+  // "2026-11" -> "Nov 2026": the month the health score describes
+  const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const [healthYear, healthMo] = String(healthMetrics.month || '').split('-');
+  const healthMonthLabel = healthYear && healthMo ? `${SHORT_MONTHS[parseInt(healthMo, 10) - 1]} ${healthYear}` : '';
+
   const handleCardClick = (type) => {
     dispatch(setTableFilters({
       type,
@@ -330,7 +335,11 @@ export default function DashboardTab() {
       {/* Health Score Gauge + Top movers */}
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={16}>
-      <Card title="💓 Financial Health Index" className="bg-dark-card border-dark-border text-white shadow-xl h-full">
+      <Card
+        title="💓 Financial Health Index"
+        extra={healthMonthLabel ? <span className="text-xs text-gray-400">Based on {healthMonthLabel}</span> : null}
+        className="bg-dark-card border-dark-border text-white shadow-xl h-full"
+      >
         <Row gutter={[24, 24]} align="middle">
           <Col xs={24} md={8} className="flex justify-center">
             <HealthGauge score={healthScore} />
@@ -339,7 +348,7 @@ export default function DashboardTab() {
             <div className="flex flex-col gap-4">
               <div>
                 <div className="flex justify-between text-xs font-semibold text-gray-400 mb-1">
-                  <span>Savings Rate (Benchmark: 15%+)</span>
+                  <span>Savings Rate{healthMetrics.savingsBase ? `, of ${healthMetrics.savingsBase}` : ''} (Benchmark: 15%+)</span>
                   <span className="text-green-400 font-bold">{healthMetrics.savingsRate}%</span>
                 </div>
                 <Progress percent={Math.min(100, (healthMetrics.savingsRate / 15) * 100)} showInfo={false} strokeColor={COLORS.green} railColor="rgba(255,255,255,0.05)" />

@@ -1,5 +1,9 @@
 // ── Financial Analytics Engine ──
 
+import { cardMatcher } from './cardCategory.js';
+
+const inr = (n) => '₹' + Math.round(n).toLocaleString('en-IN');
+
 export function mean(arr) {
   return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 }
@@ -61,12 +65,13 @@ export function detectAnomalies(data, usualCategories = null) {
   const anomalies = [];
   if (!data || data.length < 5) return anomalies;
 
-  // 1. Category-level anomalies (Z-score based)
-  const categories = [...new Set(data.map(d => d.category))];
-  const months = [...new Set(data.map(d => d.month))].sort();
+  // 1. Category-level anomalies (Z-score based). Money going out only: an
+  // unusually large income row (a bonus) is not a spending problem.
+  const outflowRows = data.filter(d => d.type !== 'Income');
+  const categories = [...new Set(outflowRows.map(d => d.category))];
 
   categories.forEach(cat => {
-    const catData = data.filter(d => d.category === cat);
+    const catData = outflowRows.filter(d => d.category === cat);
     const amounts = catData.map(d => d.amount).filter(a => a > 0);
     if (amounts.length < 3) return;
 
@@ -99,6 +104,7 @@ export function detectAnomalies(data, usualCategories = null) {
   for (let i = 1; i < sortedMonths.length; i++) {
     const prev = monthTotals[i - 1];
     const curr = monthTotals[i];
+    if (!(prev > 0)) continue;
     const change = ((curr - prev) / prev) * 100;
 
     if (change > 25) {
@@ -123,7 +129,6 @@ export function detectAnomalies(data, usualCategories = null) {
     : learnUsualCategories(data, sortedMonths);
   sortedMonths.forEach(month => {
     const monthData = data.filter(d => d.month === month);
-    const monthCats = monthData.map(d => d.category);
 
     expectedCategories.forEach(cat => {
       const entry = monthData.find(d => d.category === cat);
@@ -150,18 +155,24 @@ export function detectAnomalies(data, usualCategories = null) {
     emiByMonth[d.month] += d.amount;
   });
   const emiMonths = Object.keys(emiByMonth).sort();
+  // Measured against the previous month's EMI total, so the same rule works
+  // for a ₹8,000 EMI and a ₹90,000 one: 10% is worth a look, 25% is a big move.
   for (let i = 1; i < emiMonths.length; i++) {
-    const diff = Math.abs(emiByMonth[emiMonths[i]] - emiByMonth[emiMonths[i-1]]);
-    if (diff > 5000) {
+    const prevEmi = emiByMonth[emiMonths[i - 1]];
+    const currEmi = emiByMonth[emiMonths[i]];
+    if (!(prevEmi > 0)) continue;
+    const diff = Math.abs(currEmi - prevEmi);
+    const changePct = (diff / prevEmi) * 100;
+    if (changePct >= 10) {
       anomalies.push({
         type: 'emi_change',
-        severity: diff > 10000 ? 'high' : 'medium',
+        severity: changePct >= 25 ? 'high' : 'medium',
         month: emiMonths[i],
         category: 'EMI Total',
-        amount: emiByMonth[emiMonths[i]],
-        expected: emiByMonth[emiMonths[i-1]],
-        zScore: (diff / 5000).toFixed(2),
-        detail: `EMI burden changed by ₹${Math.round(diff).toLocaleString('en-IN')} in ${emiMonths[i]} (from ₹${Math.round(emiByMonth[emiMonths[i-1]]).toLocaleString('en-IN')} to ₹${Math.round(emiByMonth[emiMonths[i]]).toLocaleString('en-IN')})`
+        amount: currEmi,
+        expected: prevEmi,
+        zScore: (changePct / 10).toFixed(2),
+        detail: `EMI burden changed by ${inr(diff)} (${changePct.toFixed(0)}%) in ${emiMonths[i]} (from ${inr(prevEmi)} to ${inr(currEmi)})`
       });
     }
   }
@@ -177,6 +188,7 @@ export function detectAnomalies(data, usualCategories = null) {
 export function generateAlerts(data, anomalies, extras = {}) {
   const alerts = [];
   const budgetStatus = Array.isArray(extras.budgetStatus) ? extras.budgetStatus : [];
+  const isCard = cardMatcher(extras.cardCategories);
   if (!data || data.length === 0) return alerts;
 
   const months = [...new Set(data.map(d => d.month))].sort();
@@ -197,16 +209,21 @@ export function generateAlerts(data, anomalies, extras = {}) {
     }
   }
 
-  // Alert 1: Monthly total against the sum of category budgets (falls back to a fixed ₹1.5L threshold)
-  const totalBudget = budgetStatus.reduce((s, b) => s + (b.budget || 0), 0);
-  const monthlyCeiling = totalBudget > 0 ? totalBudget : 150000;
-  if (latest && latest.total > monthlyCeiling) {
-    alerts.push({
-      type: 'danger',
-      title: '🚨 Budget Exceeded',
-      detail: `${latestMonth} total spending is ₹${Math.round(latest.total).toLocaleString('en-IN')} — above ${totalBudget > 0 ? 'your combined category budgets' : 'the ₹1.5L threshold'} (₹${Math.round(monthlyCeiling).toLocaleString('en-IN')})`,
-      meta: latestMonth
-    });
+  // Alert 1: Budgeted categories taken together. Compares like with like: what
+  // was spent in the categories that have a budget against the sum of those
+  // budgets. With a single budget the per-category alert above already says it.
+  const budgeted = budgetStatus.filter(b => b.budget > 0);
+  if (budgeted.length >= 2) {
+    const totalBudget = budgeted.reduce((s, b) => s + b.budget, 0);
+    const totalSpent = budgeted.reduce((s, b) => s + (b.spent || 0), 0);
+    if (totalSpent > totalBudget) {
+      alerts.push({
+        type: 'danger',
+        title: '🚨 Budget Exceeded',
+        detail: `Spending across your ${budgeted.length} budgeted categories is ${inr(totalSpent)}, above their combined budget of ${inr(totalBudget)}`,
+        meta: budgeted[0].month
+      });
+    }
   }
 
   // Alert 2: Expense increase
@@ -220,16 +237,26 @@ export function generateAlerts(data, anomalies, extras = {}) {
     });
   }
 
-  // Alert 3: High CC bills
-  const ccBills = data.filter(d => d.month === latestMonth && (d.category.toLowerCase().includes('cc') || d.category.toLowerCase().includes('credit')));
-  const ccTotal = ccBills.reduce((s, d) => s + d.amount, 0);
-  if (ccTotal > 20000) {
-    alerts.push({
-      type: 'warning',
-      title: '💳 High Credit Card Bill',
-      detail: `Credit card spending in ${latestMonth} is ₹${Math.round(ccTotal).toLocaleString('en-IN')}`,
-      meta: latestMonth
-    });
+  // Alert 3: Card bill well above this user's own usual. "Usual" is the
+  // average of the earlier months that had card spending; it takes three of
+  // them before the comparison means anything.
+  const cardByMonth = {};
+  data.forEach(d => {
+    if (d.type === 'Income' || !isCard(d.category)) return;
+    cardByMonth[d.month] = (cardByMonth[d.month] || 0) + d.amount;
+  });
+  const cardLatest = cardByMonth[latestMonth] || 0;
+  const cardEarlier = months.slice(0, -1).map(m => cardByMonth[m] || 0).filter(v => v > 0);
+  if (cardLatest > 0 && cardEarlier.length >= 3) {
+    const usual = mean(cardEarlier);
+    if (cardLatest > usual * 1.25) {
+      alerts.push({
+        type: 'warning',
+        title: '💳 High Credit Card Bill',
+        detail: `Credit card spending in ${latestMonth} is ${inr(cardLatest)}, ${((cardLatest / usual - 1) * 100).toFixed(0)}% above your usual ${inr(usual)}`,
+        meta: latestMonth
+      });
+    }
   }
 
   // Alert 4: Savings trend
@@ -274,30 +301,43 @@ export function generateAlerts(data, anomalies, extras = {}) {
 }
 
 // ── Financial Health Score Calculator ──
-export function calculateHealthScore(data, anomalies) {
-  if (!data || data.length === 0) return { score: 0, savingsRate: 0, emiBurden: 0, stability: 0, anomalyScore: 0 };
+//
+// Scores one month. When `currentMonth` (YYYY-MM) is given, that is the last
+// month before it that has data, because the running month is only partly
+// entered and would read as a bad month for most of its length. Without a
+// finished month (or without `currentMonth`) the latest month is used.
+export function calculateHealthScore(data, anomalies, { currentMonth } = {}) {
+  const empty = { score: 0, savingsRate: 0, emiBurden: 0, stability: 0, anomalyScore: 0, month: null, savingsBase: null };
+  if (!data || data.length === 0) return empty;
 
   const months = [...new Set(data.map(d => d.month))].sort();
-  const latestMonth = months[months.length - 1];
+  const finished = currentMonth ? months.filter(m => m < currentMonth) : [];
+  const scoreMonth = finished.length ? finished[finished.length - 1] : months[months.length - 1];
   const monthlyTotals = getMonthlyTotals(data);
-  const latest = monthlyTotals[latestMonth];
+  const latest = monthlyTotals[scoreMonth];
 
-  // 1. Savings Rate (30 pts)
-  const savingsRate = latest && latest.total > 0 ? (latest.Saving / latest.total) * 100 : 0;
+  // 1. Savings Rate (30 pts): share of that month's income that was saved.
+  // Without income recorded for the month, falls back to share of outflow.
+  const savingsBase = latest.Income > 0 ? 'income' : 'outflow';
+  const savingsDenominator = savingsBase === 'income' ? latest.Income : latest.total;
+  const savingsRate = savingsDenominator > 0 ? (latest.Saving / savingsDenominator) * 100 : 0;
   const savingsPoints = Math.min(30, (savingsRate / 15) * 30); // 15% is standard benchmark
 
   // 2. EMI Burden (30 pts)
-  const emiBurden = latest && latest.total > 0 ? (latest.EMI / latest.total) * 100 : 0;
-  const emiPoints = Math.max(0, 30 - Math.max(0, emiBurden - 30) * 1.5); // Dedect if > 30%
+  const emiBurden = latest.total > 0 ? (latest.EMI / latest.total) * 100 : 0;
+  const emiPoints = Math.max(0, 30 - Math.max(0, emiBurden - 30) * 1.5); // Deduct if > 30%
 
-  // 3. Spending Stability (20 pts)
-  const monthlyOutflows = months.map(m => monthlyTotals[m].total);
-  const stabilityPct = monthlyOutflows.length > 1 ? stdDev(monthlyOutflows) / mean(monthlyOutflows) : 0;
+  // 3. Spending Stability (20 pts), over finished months when there are enough
+  const stabilityMonths = finished.length >= 2 ? finished : months;
+  const monthlyOutflows = stabilityMonths.map(m => monthlyTotals[m].total);
+  const avgOutflow = mean(monthlyOutflows);
+  const stabilityPct = monthlyOutflows.length > 1 && avgOutflow > 0 ? stdDev(monthlyOutflows) / avgOutflow : 0;
   const stabilityPoints = Math.max(0, 20 - stabilityPct * 40);
 
   // 4. Anomaly Deduction (20 pts)
-  const highAnomalyCount = anomalies.filter(a => a.severity === 'high' && a.month === latestMonth).length;
-  const medAnomalyCount = anomalies.filter(a => a.severity === 'medium' && a.month === latestMonth).length;
+  const list = anomalies || [];
+  const highAnomalyCount = list.filter(a => a.severity === 'high' && a.month === scoreMonth).length;
+  const medAnomalyCount = list.filter(a => a.severity === 'medium' && a.month === scoreMonth).length;
   const anomalyDeduction = highAnomalyCount * 10 + medAnomalyCount * 5;
   const anomalyPoints = Math.max(0, 20 - anomalyDeduction);
 
@@ -308,7 +348,9 @@ export function calculateHealthScore(data, anomalies) {
     savingsRate: Math.round(savingsRate),
     emiBurden: Math.round(emiBurden),
     stability: Math.round(Math.max(0, 100 - stabilityPct * 100)),
-    anomalyScore: Math.round(anomalyPoints * 5)
+    anomalyScore: Math.round(anomalyPoints * 5),
+    month: scoreMonth,
+    savingsBase,
   };
 }
 

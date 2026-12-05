@@ -2,7 +2,7 @@ import * as dbProvider from '../../../lib/db/dbProvider';
 import { dbConfig } from '../../../lib/db/config';
 import { detectAnomalies, generateAlerts, calculateHealthScore } from '../../../utils/financeEngine';
 import { requireContext, sendServerError, methodNotAllowed } from '../../../lib/apiUtils';
-import { validateAnalyticsParams } from '../../../lib/validation';
+import { validateAnalyticsParams, currentMonth } from '../../../lib/validation';
 import { finalizeAnalytics } from '../../../lib/privacyResponse';
 
 export default async function handler(req, res) {
@@ -21,11 +21,11 @@ export default async function handler(req, res) {
     // charts are built from; hidden mode is applied afterwards by finalizeAnalytics.
     const {
       rawForAnomalies, monthlyTotals, months, categoryTotals, categoryMatrix,
-      allCategories, allYears, allMonths, openingBalance, usualCategories, budgetStatus,
+      allCategories, allYears, allMonths, openingBalance, usualCategories, budgetStatus, cardCategories,
     } = analyticsData;
     const anomalies = detectAnomalies(rawForAnomalies, usualCategories);
-    const alerts = generateAlerts(rawForAnomalies, anomalies, { budgetStatus });
-    const health = calculateHealthScore(rawForAnomalies, anomalies);
+    const alerts = generateAlerts(rawForAnomalies, anomalies, { budgetStatus, cardCategories });
+    const health = calculateHealthScore(rawForAnomalies, anomalies, { currentMonth: currentMonth() });
 
     const payload = {
       monthlyTotals,
@@ -46,6 +46,8 @@ export default async function handler(req, res) {
         emiBurden: health.emiBurden,
         stability: health.stability,
         anomalyScore: health.anomalyScore,
+        month: health.month,          // the month the score describes
+        savingsBase: health.savingsBase, // 'income' or 'outflow'
       },
     };
 
