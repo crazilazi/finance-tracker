@@ -5,6 +5,7 @@ const JWT_SECRET = process.env.JWT_SECRET;
 
 export const SESSION_COOKIE = 'auth_session';
 export const OAUTH_STATE_COOKIE = 'oauth_state';
+export const OAUTH_PKCE_COOKIE = 'oauth_pkce';
 export const SESSION_MAX_AGE = 86400; // 1 day, matches the JWT expiry
 
 /**
@@ -83,6 +84,20 @@ export function getBaseUrl(req) {
   const host = req.headers.host || 'localhost:3000';
   const protocol = isSecureRequest(req) ? 'https' : 'http';
   return `${protocol}://${host}`;
+}
+
+/**
+ * PKCE (RFC 7636) pair for one sign-in. The verifier stays in an HttpOnly
+ * cookie; only its SHA-256 challenge goes to GitHub, which then refuses to
+ * exchange the authorization code without the matching verifier.
+ */
+export function createPkcePair() {
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  return { verifier, challenge: pkceChallenge(verifier) };
+}
+
+export function pkceChallenge(verifier) {
+  return crypto.createHash('sha256').update(verifier).digest('base64url');
 }
 
 /** Constant-time string comparison for OAuth state values. */

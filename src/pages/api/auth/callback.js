@@ -4,8 +4,10 @@ import {
   parseCookies,
   safeEqual,
   isGithubIdAllowed,
+  getBaseUrl,
   SESSION_COOKIE,
   OAUTH_STATE_COOKIE,
+  OAUTH_PKCE_COOKIE,
   SESSION_MAX_AGE,
 } from '../../../lib/auth';
 import * as dbProvider from '../../../lib/db/dbProvider';
@@ -22,7 +24,11 @@ export default async function handler(req, res) {
   const clientId = process.env.GITHUB_CLIENT_ID;
   const clientSecret = process.env.GITHUB_CLIENT_SECRET;
   const isProduction = process.env.NODE_ENV === 'production';
-  const clearStateCookie = serializeCookie(OAUTH_STATE_COOKIE, '', { maxAge: 0, req });
+  // Both one-time sign-in cookies (state and PKCE verifier) are dropped on every exit
+  const clearOauthCookies = [
+    serializeCookie(OAUTH_STATE_COOKIE, '', { maxAge: 0, req }),
+    serializeCookie(OAUTH_PKCE_COOKIE, '', { maxAge: 0, req }),
+  ];
 
   let profile;
 
@@ -36,16 +42,18 @@ export default async function handler(req, res) {
 
     const { code, state, error: providerError } = req.query;
     if (providerError) {
-      res.setHeader('Set-Cookie', clearStateCookie);
+      res.setHeader('Set-Cookie', clearOauthCookies);
       { res.status(400).send('GitHub authorization was denied.'); return; }
     }
     if (typeof code !== 'string' || !code) {
       { res.status(400).send('Missing authorization code.'); return; }
     }
 
-    const expectedState = parseCookies(req)[OAUTH_STATE_COOKIE];
-    if (!expectedState || !safeEqual(String(state || ''), expectedState)) {
-      res.setHeader('Set-Cookie', clearStateCookie);
+    const cookies = parseCookies(req);
+    const expectedState = cookies[OAUTH_STATE_COOKIE];
+    const codeVerifier = cookies[OAUTH_PKCE_COOKIE];
+    if (!expectedState || !codeVerifier || !safeEqual(String(state || ''), expectedState)) {
+      res.setHeader('Set-Cookie', clearOauthCookies);
       { res.status(400).send('Invalid or expired OAuth state. Please try signing in again.'); return; }
     }
 
@@ -54,7 +62,14 @@ export default async function handler(req, res) {
       const tokenResponse = await fetch('https://github.com/login/oauth/access_token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
+        body: JSON.stringify({
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          // Must equal the redirect_uri sent by /api/auth/login
+          redirect_uri: `${getBaseUrl(req)}/api/auth/callback`,
+          code_verifier: codeVerifier,
+        }),
       });
       const tokenData = await tokenResponse.json();
       const accessToken = tokenData.access_token;
@@ -86,7 +101,7 @@ export default async function handler(req, res) {
       };
     } catch (err) {
       console.error('GitHub OAuth error:', err);
-      res.setHeader('Set-Cookie', clearStateCookie);
+      res.setHeader('Set-Cookie', clearOauthCookies);
       { res.status(500).send('Authentication failed'); return; }
     }
   } else if (!isProduction) {
@@ -109,7 +124,7 @@ export default async function handler(req, res) {
   // Checked before any Users row is created, so a refused account leaves no trace.
   if (profile.oauth_provider === 'github' && !isGithubIdAllowed(profile.oauth_id)) {
     console.warn(`[auth] Refused sign-in for GitHub id ${profile.oauth_id} (${profile.username}): not in ALLOWED_GITHUB_IDS.`);
-    res.setHeader('Set-Cookie', clearStateCookie);
+    res.setHeader('Set-Cookie', clearOauthCookies);
     res.status(403).send('This GitHub account is not allowed to use this app.');
     return;
   }
@@ -127,7 +142,7 @@ export default async function handler(req, res) {
 
     res.setHeader('Set-Cookie', [
       serializeCookie(SESSION_COOKIE, token, { maxAge: SESSION_MAX_AGE, req }),
-      clearStateCookie,
+      ...clearOauthCookies,
     ]);
     { res.redirect('/'); return; }
   } catch (err) {
