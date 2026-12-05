@@ -8,7 +8,7 @@ A state-of-the-art, highly intuitive user-scoped financial analytics platform bu
 
 ### 🔐 1. User-Based Scoping & OAuth 2.0 Authentication
 - **Multi-Tenant User Data Isolation**: Every transaction, category, and report is automatically scoped to the logged-in user context.
-- **OAuth 2.0 Engine**: Supports real GitHub OAuth 2.0.
+- **OAuth 2.0 Engine**: Supports real GitHub OAuth 2.0 with PKCE. It requests no scopes: sign-in only reads the public profile (numeric id and login).
  **Input Validation**: All expense payloads and query parameters are validated server-side (month format, amount range, allow-listed types, GUID ids) and SQL errors are never returned to the browser.
 
 ### 📋 2. Copy Month Expense Template
@@ -164,7 +164,7 @@ Apply the relational schema in `scripts/migrate.sql` (idempotent; also migrates 
 ```bash
 node scripts/migrate-to-sql.js
 ```
-Re-run this after every pull that adds a file under `scripts/migrations/`. `004_unlock_revocations.sql` makes privacy locks durable across app instances, and `005_unlock_attempts.sql` adds the PIN attempt limit. Until 005 is applied, unlocking still works but PIN attempts are not limited, and the server logs an error saying so.
+Re-run this after every pull that adds a file under `scripts/migrations/`. `004_unlock_revocations.sql` makes privacy locks durable across app instances, and `005_unlock_attempts.sql` adds the PIN attempt limit. The app requires both: without 004 an unlock is not honoured and amounts stay locked, and without 005 unlocking with a PIN fails. The server logs the database error in each case.
 
 `006_expense_unique_month_category.sql` makes the database enforce one entry per month and category. If older data already has two rows for the same month and category, the migration stops without changing anything. Review and resolve those rows, then run the migration again:
 ```bash
@@ -176,7 +176,7 @@ node scripts/dedupe-expenses.js --fix        # per group: add together, keep one
 
 `007_paid_status.sql` adds the paid state. It marks every existing entry from before the current month (Indian time) as paid, and leaves this month and later as pending for you to mark.
 
-`008_sessions.sql` makes sessions revocable. Until it is applied, sign-in and the owner-only check still work, but Log out only clears the cookie and **Sign out other devices** fails; the server logs an error saying so.
+`008_sessions.sql` makes sessions revocable. The app requires it: until it is applied, every signed-in request and sign-in itself fail with a server error. Apply migrations before deploying the code that needs them.
 
 **A least-privilege login for the app.** The app only reads and writes rows, so it should not connect as the server admin. With the admin `DATABASE_URL` in your local `.env`, run:
 ```bash
