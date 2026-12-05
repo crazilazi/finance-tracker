@@ -54,9 +54,16 @@ const nextConfig = {
   // Nothing uses next/image, so switch the optimisation endpoint off entirely.
   // It has had critical advisories and would otherwise be reachable by anyone.
   images: { unoptimized: true },
+  // Do not advertise the framework in an X-Powered-By response header
+  poweredByHeader: false,
   turbopack: {},
   async headers() {
-    return [{ source: "/(.*)", headers: securityHeaders }];
+    return [
+      { source: "/(.*)", headers: securityHeaders },
+      // API responses carry financial data and session state: keep them out
+      // of every HTTP cache (browser, back/forward and any proxy in between).
+      { source: "/api/:path*", headers: [{ key: "Cache-Control", value: "no-store" }] },
+    ];
   },
 };
 
