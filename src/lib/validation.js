@@ -403,6 +403,22 @@ export function validatePrepayment(body) {
   return { value: { month, amount: r.value, mode } };
 }
 
+/**
+ * A statement import rule: { pattern, category_id }.
+ * The pattern is the text looked for in a statement line. It is stored
+ * lower-case with single spaces, 3 to 100 characters: shorter text would match
+ * nearly every line.
+ */
+export function validateImportRule(body) {
+  const b = body || {};
+  if (typeof b.pattern !== 'string') return { error: 'pattern is required' };
+  const pattern = b.pattern.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (pattern.length < 3) return { error: 'pattern must be at least 3 characters' };
+  if (pattern.length > 100) return { error: 'pattern must be at most 100 characters' };
+  if (!isGuid(b.category_id)) return { error: 'category_id is required' };
+  return { value: { pattern, category_id: b.category_id } };
+}
+
 /** Card fields on a category (statement / due day of month). */
 export function validateCardDays(body) {
   const out = {};

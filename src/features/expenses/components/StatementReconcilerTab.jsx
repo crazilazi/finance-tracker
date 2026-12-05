@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { Upload, Table, Tag, Button, Select, Input, InputNumber, Checkbox, Radio, App, Spin, Typography, Tooltip } from 'antd';
-import { InboxOutlined, RocketOutlined, DeleteOutlined, SyncOutlined } from '@ant-design/icons';
+import { Upload, Table, Tag, Button, Select, Input, InputNumber, Checkbox, Radio, App, Spin, Typography, Tooltip, Modal } from 'antd';
+import { InboxOutlined, RocketOutlined, DeleteOutlined, SyncOutlined, TagOutlined, TagsOutlined } from '@ant-design/icons';
 import {
   parseStatementRows, groupStatementRows, statementYears, reconcileWithDatabase,
   indexLedger, classifyStatementRow, buildSyncPayload, syncProblem,
 } from '../../../utils/statementParser';
+import { recategoriseRows, suggestRulePattern } from '../../../utils/importRules';
 import { apiFetch } from '../../../lib/apiClient';
 import { DARK } from '../../../components/ThemeProvider';
 import useViewport from '../../../hooks/useViewport';
@@ -13,6 +14,11 @@ import { selectCan, setUnlockPromptOpen } from '../expensesSlice';
 
 const { Option } = Select;
 const { Title, Text } = Typography;
+
+/** The saved import rules; `failed` when they cannot be read (the statement is then matched without them). */
+const fetchRules = () => apiFetch('/api/import-rules')
+  .then(({ body }) => ({ list: body?.rules || [], failed: false }))
+  .catch(() => ({ list: [], failed: true }));
 
 export default function StatementReconcilerTab() {
   const { message } = App.useApp();
@@ -25,8 +31,20 @@ export default function StatementReconcilerTab() {
   const can = useSelector(selectCan);
 
   const knownCategories = allCategories;
+  const categories = useSelector(state => state.expenses.categories);
+  const categoriesLoaded = useSelector(state => state.expenses.categoriesLoaded);
 
   const [items, setItems] = useState([]);
+  // The statement's transactions as read, before grouping; kept so that a new
+  // or deleted rule can be applied without reading the file again
+  const [rawRows, setRawRows] = useState([]);
+  // Saved import rules: [{ id, pattern, category_id, category, type }]
+  const [rules, setRules] = useState([]);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
+  const [rulesFailed, setRulesFailed] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [ruleDraft, setRuleDraft] = useState({ pattern: '', categoryId: null });
+  const [ruleBusy, setRuleBusy] = useState(false);
   // Ledger rows for every year the statement covers; statuses are computed against these
   const [ledger, setLedger] = useState([]);
   const [activeFilter, setActiveFilter] = useState('all');
@@ -41,17 +59,114 @@ export default function StatementReconcilerTab() {
     return results.flatMap(r => r.body?.data || []);
   };
 
+  // Rules name merchants and categories, so they are only read in an unlocked tab
+  useEffect(() => {
+    if (!can.edit) return undefined;
+    let cancelled = false;
+    fetchRules().then(({ list, failed }) => {
+      if (cancelled) return;
+      setRules(list);
+      setRulesLoaded(!failed);
+      setRulesFailed(failed);
+    });
+    return () => { cancelled = true; };
+  }, [can.edit]);
+
+  // The rule form picks a category by id, which needs the full category list
+  useEffect(() => {
+    if (!categoriesLoaded) dispatch({ type: 'expenses/fetchCategories' });
+  }, [categoriesLoaded, dispatch]);
+
   const reconcileFile = async (buffer) => {
-    const { rows, skipped } = parseStatementRows(buffer, knownCategories);
+    // A file dropped before the rules arrived (or after they failed) asks for them again
+    let activeRules = rules;
+    if (!rulesLoaded) {
+      const { list, failed } = await fetchRules();
+      setRules(list);
+      setRulesLoaded(!failed);
+      setRulesFailed(failed);
+      activeRules = list;
+    }
+    const { rows, skipped } = parseStatementRows(buffer, knownCategories, activeRules);
     if (rows.length === 0) throw new Error('No transactions with an amount were found.');
     const groups = groupStatementRows(rows);
     const existing = await loadLedger(statementYears(groups));
     if (existing === null) { dispatch(setUnlockPromptOpen(true)); return; }
+    setRawRows(rows);
     setLedger(existing);
     setItems(reconcileWithDatabase(groups, existing));
     const combined = rows.length !== groups.length ? ` into ${groups.length} monthly entries` : '';
     const skippedNote = skipped ? ` · ${skipped} row${skipped === 1 ? '' : 's'} without a date skipped` : '';
-    message.success(`Read ${rows.length} transactions${combined}${skippedNote}`);
+    const byRule = rows.filter(r => r.matchedBy === 'rule').length;
+    const ruleNote = byRule ? ` · ${byRule} matched by your rules` : '';
+    message.success(`Read ${rows.length} transactions${combined}${skippedNote}${ruleNote}`);
+  };
+
+  /**
+   * Chooses categories again for the open statement after the rules changed.
+   * Rows whose group is unchanged keep the edits made in the table.
+   */
+  const reapplyRules = (nextRules) => {
+    if (rawRows.length === 0) return;
+    const rows = recategoriseRows(rawRows, knownCategories, nextRules);
+    const previous = new Map(items.map(item => [item.id, item]));
+    setRawRows(rows);
+    setItems(reconcileWithDatabase(groupStatementRows(rows), ledger).map(group => {
+      const before = previous.get(group.id);
+      return before && before.count === group.count ? { ...before, ruleCount: group.ruleCount } : group;
+    }));
+  };
+
+  const clearStatement = () => { setItems([]); setRawRows([]); setLedger([]); };
+
+  const activeCategories = useMemo(
+    () => (categories || []).filter(cat => !cat.archived).sort((a, b) => a.name.localeCompare(b.name)),
+    [categories]
+  );
+
+  /** Opens the rules dialog with a rule for this row filled in, ready to check and save. */
+  const openRuleFor = (record) => {
+    const name = String(record.category || '').trim().toLowerCase();
+    const sameName = activeCategories.filter(cat => cat.name.toLowerCase() === name);
+    const match = sameName.find(cat => cat.type === record.type) || sameName[0];
+    setRuleDraft({ pattern: suggestRulePattern(record.description), categoryId: match?.id || null });
+    setRulesOpen(true);
+  };
+
+  const saveRule = async () => {
+    const pattern = ruleDraft.pattern.trim();
+    if (pattern.length < 3) { message.error('Use at least 3 characters, or the rule would match almost every line.'); return; }
+    if (!ruleDraft.categoryId) { message.error('Choose the category these lines belong to.'); return; }
+    setRuleBusy(true);
+    try {
+      const { body: saved } = await apiFetch('/api/import-rules', {
+        method: 'POST',
+        body: JSON.stringify({ pattern, category_id: ruleDraft.categoryId }),
+      });
+      const next = [...rules.filter(r => r.id !== saved.id), saved].sort((a, b) => a.pattern.localeCompare(b.pattern));
+      setRules(next);
+      reapplyRules(next);
+      setRuleDraft({ pattern: '', categoryId: null });
+      message.success(`Lines containing "${saved.pattern}" now go to ${saved.category}`);
+    } catch (err) {
+      message.error(`Could not save the rule: ${err.message}`);
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+
+  const deleteRule = async (rule) => {
+    setRuleBusy(true);
+    try {
+      await apiFetch(`/api/import-rules/${rule.id}`, { method: 'DELETE' });
+      const next = rules.filter(r => r.id !== rule.id);
+      setRules(next);
+      reapplyRules(next);
+    } catch (err) {
+      message.error(`Could not delete the rule: ${err.message}`);
+    } finally {
+      setRuleBusy(false);
+    }
   };
 
   const handleFileUpload = (file) => {
@@ -96,8 +211,7 @@ export default function StatementReconcilerTab() {
         },
       });
     }
-    setItems([]);
-    setLedger([]);
+    clearStatement();
   };
 
   const handleFieldChange = (id, field, value) => {
@@ -191,15 +305,29 @@ export default function StatementReconcilerTab() {
       title: 'Category',
       dataIndex: 'category',
       key: 'category',
-      width: 170,
-      render: (val, record) => (
-        <Input
-          size="small"
-          value={val}
-          onChange={e => handleFieldChange(record.id, 'category', e.target.value)}
-          style={{ width: '100%' }}
-        />
-      )
+      width: 200,
+      render: (val, record) => {
+        const byRule = record.ruleCount > 0;
+        return (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <Input
+              size="small"
+              value={val}
+              onChange={e => handleFieldChange(record.id, 'category', e.target.value)}
+              style={{ flex: 1, minWidth: 0 }}
+            />
+            <Tooltip title={byRule ? 'Matched by a saved rule. Click to add another.' : 'Remember this: add a rule for lines like this one'}>
+              <Button
+                size="small"
+                type="text"
+                aria-label="Add an import rule for this row"
+                icon={<TagOutlined style={{ color: byRule ? '#10b981' : c.TEXT_MUTED }} />}
+                onClick={() => openRuleFor(record)}
+              />
+            </Tooltip>
+          </div>
+        );
+      }
     },
     {
       title: 'Type',
@@ -274,23 +402,101 @@ export default function StatementReconcilerTab() {
           </Text>
         </div>
 
-        {items.length > 0 && (
+        {(items.length > 0 || can.edit) && (
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', justifyContent: 'flex-end', width: isMobile ? '100%' : 'auto' }}>
-            <Button size={isMobile ? 'middle' : 'large'} icon={<DeleteOutlined />} onClick={() => { setItems([]); setLedger([]); }}>
-              {isMobile ? 'Clear' : 'Clear Data'}
-            </Button>
-            <Button
-              size={isMobile ? 'middle' : 'large'}
-              type="primary"
-              icon={<RocketOutlined />}
-              onClick={handleSync}
-              style={{ background: 'linear-gradient(135deg, #10b981, #059669)', border: 'none' }}
-            >
-              {isMobile ? `Sync (${checkedCount})` : `Sync & Save (${checkedCount} Selected)`}
-            </Button>
+            {can.edit && (
+              <Button size={isMobile ? 'middle' : 'large'} icon={<TagsOutlined />} onClick={() => setRulesOpen(true)}>
+                {`Rules (${rules.length})`}
+              </Button>
+            )}
+            {items.length > 0 && (
+              <>
+                <Button size={isMobile ? 'middle' : 'large'} icon={<DeleteOutlined />} onClick={clearStatement}>
+                  {isMobile ? 'Clear' : 'Clear Data'}
+                </Button>
+                <Button
+                  size={isMobile ? 'middle' : 'large'}
+                  type="primary"
+                  icon={<RocketOutlined />}
+                  onClick={handleSync}
+                  style={{ background: 'linear-gradient(135deg, #10b981, #059669)', border: 'none' }}
+                >
+                  {isMobile ? `Sync (${checkedCount})` : `Sync & Save (${checkedCount} Selected)`}
+                </Button>
+              </>
+            )}
           </div>
         )}
+        {can.edit && rulesFailed && (
+          <Text style={{ color: '#f59e0b', flexBasis: '100%' }}>
+            Your saved rules could not be loaded, so statements are matched without them for now.
+          </Text>
+        )}
       </div>
+
+      <Modal
+        title="Import rules"
+        open={rulesOpen && can.edit}
+        onCancel={() => setRulesOpen(false)}
+        footer={null}
+        width={640}
+        destroyOnHidden
+      >
+        <p style={{ color: c.TEXT_MUTED, marginTop: 0 }}>
+          A statement line that contains the text is filed under the category. The longest matching text wins.
+          Rules apply to every statement you read from now on, and to the one that is open.
+        </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
+          <Input
+            value={ruleDraft.pattern}
+            onChange={e => setRuleDraft(d => ({ ...d, pattern: e.target.value }))}
+            onPressEnter={saveRule}
+            placeholder="Text in the line, e.g. swiggy"
+            maxLength={100}
+            aria-label="Text to look for in a statement line"
+            style={{ flex: '1 1 180px' }}
+          />
+          <Select
+            showSearch
+            optionFilterProp="label"
+            value={ruleDraft.categoryId}
+            onChange={v => setRuleDraft(d => ({ ...d, categoryId: v }))}
+            placeholder="Category"
+            aria-label="Category for matching lines"
+            options={activeCategories.map(cat => ({ value: cat.id, label: `${cat.name} · ${cat.type}` }))}
+            style={{ flex: '1 1 180px' }}
+            classNames={{ popup: { root: isDark ? 'dark-dropdown' : '' } }}
+          />
+          <Button type="primary" onClick={saveRule} loading={ruleBusy}>Save rule</Button>
+        </div>
+        <Table
+          dataSource={rules}
+          rowKey="id"
+          size="small"
+          pagination={false}
+          scroll={{ y: 320 }}
+          className={isDark ? 'dark-table' : ''}
+          locale={{ emptyText: 'No rules yet. Save one above, or use the tag button on a statement row.' }}
+          columns={[
+            { title: 'Line contains', dataIndex: 'pattern', key: 'pattern' },
+            { title: 'Category', key: 'category', render: (_, rule) => `${rule.category} · ${rule.type}` },
+            {
+              title: '', key: 'actions', width: 48, align: 'right',
+              render: (_, rule) => (
+                <Button
+                  size="small"
+                  type="text"
+                  danger
+                  disabled={ruleBusy}
+                  aria-label={`Delete the rule for ${rule.pattern}`}
+                  icon={<DeleteOutlined />}
+                  onClick={() => deleteRule(rule)}
+                />
+              ),
+            },
+          ]}
+        />
+      </Modal>
 
       <Spin spinning={loading} size="large">
         <div style={{

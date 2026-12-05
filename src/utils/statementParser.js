@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { guessType } from './nlpParser';
+import { applyCategory } from './importRules';
 
 // ---- Dates ------------------------------------------------------------------
 
@@ -65,12 +65,16 @@ export function monthFromCell(value) {
 
 /**
  * Reads a statement workbook into transaction rows:
- *   { id, month, category, amount, type, typeSource, description, rawDate }
+ *   { id, month, category, amount, type, typeSource, description, rawDate, matchedBy, ruleId }
  * month is null when the file has no date or month column.
+ * `rules` are the user's saved import rules; see applyCategory in importRules.js
+ * for how a row's category is chosen. Each row also keeps what the file said
+ * (explicitCategory, fileType, explicitType) so recategoriseRows can choose
+ * again after the rules change, without reading the file a second time.
  * When the file has a date column, rows without a readable date are footer or
  * summary lines (totals, balances) and are skipped; `skipped` counts them.
  */
-export function parseStatementRows(fileBuffer, knownCategories = []) {
+export function parseStatementRows(fileBuffer, knownCategories = [], rules = []) {
   // raw: true keeps CSV cells as typed text, so "05/09/2026" is not reinterpreted
   // month-first by the CSV reader. Real Excel date cells still arrive as Dates.
   const workbook = XLSX.read(fileBuffer, { type: 'array', cellDates: true, raw: true });
@@ -170,57 +174,18 @@ export function parseStatementRows(fileBuffer, knownCategories = []) {
 
     if (!amount || amount === 0) continue;
 
-    // Smart Category Normalization using fuzzy match
-    const cleanDesc = String(rawDesc || '').trim();
-    let category = 'Uncategorized';
-    let highestConfidence = 0;
-
-    const lowerDesc = cleanDesc.toLowerCase();
-    
-    if (rawExplicitCategory) {
-      category = String(rawExplicitCategory).trim();
-      highestConfidence = 100;
-    } else if (knownCategories && knownCategories.length > 0) {
-      for (const known of knownCategories) {
-        const knownLower = known.toLowerCase();
-        
-        // Exact match
-        if (lowerDesc === knownLower) {
-          category = known;
-          highestConfidence = 100;
-          break;
-        }
-
-        // Substring match
-        if (lowerDesc.includes(knownLower)) {
-          // longer match is better
-          const score = (knownLower.length / lowerDesc.length) * 100;
-          if (score > highestConfidence) {
-            highestConfidence = score;
-            category = known;
-          }
-        }
-      }
-    }
-
-    if (highestConfidence === 0) {
-      category = cleanDesc.split(/\s+/).slice(0, 3).join(' ') || 'General Expense';
-    }
-
-    if (type !== 'Income' && type !== 'Saving' && type !== 'EMI' && !rawExplicitType) {
-      type = guessType(category);
-    }
-
-    parsedRows.push({
+    parsedRows.push(applyCategory({
       id: i,
       month,
-      category,
       amount: Math.round(amount * 100) / 100,
-      type,
       typeSource,
-      description: cleanDesc,
-      rawDate: rawDate instanceof Date ? rawDate.toLocaleDateString('en-IN') : String(rawDate || '')
-    });
+      description: String(rawDesc || '').trim(),
+      rawDate: rawDate instanceof Date ? rawDate.toLocaleDateString('en-IN') : String(rawDate || ''),
+      // What the file said, kept for recategoriseRows
+      explicitCategory: rawExplicitCategory ? String(rawExplicitCategory).trim() : null,
+      fileType: type,
+      explicitType: Boolean(rawExplicitType),
+    }, knownCategories, rules));
   }
 
   return { rows: parsedRows, skipped };
@@ -240,11 +205,12 @@ export function groupStatementRows(rows) {
     const key = `${r.month || ''}|${String(r.category).trim().toLowerCase()}|${r.type}`;
     let g = groups.get(key);
     if (!g) {
-      g = { id: key, month: r.month, category: String(r.category).trim(), type: r.type, typeSource: r.typeSource, amount: 0, count: 0, descriptions: [] };
+      g = { id: key, month: r.month, category: String(r.category).trim(), type: r.type, typeSource: r.typeSource, amount: 0, count: 0, descriptions: [], ruleCount: 0 };
       groups.set(key, g);
     }
     g.amount = Math.round((g.amount + r.amount) * 100) / 100;
     g.count++;
+    if (r.matchedBy === 'rule') g.ruleCount++;
     if (r.description && !g.descriptions.includes(r.description)) g.descriptions.push(r.description);
     // A type read from the file (type column or credit) wins over a guess
     if (g.typeSource === 'guess' && r.typeSource !== 'guess') g.typeSource = r.typeSource;

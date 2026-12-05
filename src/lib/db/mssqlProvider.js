@@ -1205,6 +1205,8 @@ export async function mergeCategories(config, sourceIds, targetId, userId) {
       await relink.query(`
         UPDATE SavingsGoals SET category_id = @target WHERE category_id = @source AND user_id = @userId;
         UPDATE Loans SET category_id = @target WHERE category_id = @source AND user_id = @userId;
+        -- Import rules too (migration 009); left alone they would be deleted with the source
+        UPDATE ImportRules SET category_id = @target WHERE category_id = @source AND user_id = @userId;
       `);
 
       const remove = new mssql.Request(tx);
@@ -1216,6 +1218,74 @@ export async function mergeCategories(config, sourceIds, targetId, userId) {
 
     return { success: true, moved, combined, removed, target: await getCategoryById(tx, targetId, userId) };
   });
+}
+
+// ---- Statement import rules (migration 009) -----------------------------------
+
+const MAX_IMPORT_RULES = 500;
+
+const IMPORT_RULE_SELECT = `
+  SELECT r.id, r.pattern, r.category_id, c.name AS category, t.name AS type
+  FROM ImportRules r
+  JOIN Categories c ON c.id = r.category_id
+  JOIN Types t ON t.id = c.type_id`;
+
+/** Every rule of the user: [{ id, pattern, category_id, category, type }], by pattern. */
+export async function getImportRules(config, userId) {
+  const pool = await getPool(config);
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query(`${IMPORT_RULE_SELECT} WHERE r.user_id = @userId ORDER BY r.pattern`);
+  return res.recordset;
+}
+
+/**
+ * Creates the rule, or points an existing rule with the same pattern at the
+ * new category. `pattern` arrives normalised from validateImportRule.
+ */
+export async function saveImportRule(config, { pattern, category_id }, userId) {
+  const pool = await getPool(config);
+  return withTransaction(pool, async (tx) => {
+    const category = await getCategoryById(tx, category_id, userId);
+    if (!category) throw httpError(404, 'Category not found');
+
+    const req = new mssql.Request(tx);
+    req.input('userId', mssql.UniqueIdentifier, userId);
+    req.input('categoryId', mssql.UniqueIdentifier, category_id);
+    req.input('pattern', mssql.NVarChar(100), pattern);
+    req.input('max', mssql.Int, MAX_IMPORT_RULES);
+    const res = await req.query(`
+      DECLARE @id UNIQUEIDENTIFIER = (
+        SELECT id FROM ImportRules WITH (UPDLOCK, HOLDLOCK) WHERE user_id = @userId AND pattern = @pattern
+      );
+      IF @id IS NOT NULL
+      BEGIN
+        UPDATE ImportRules SET category_id = @categoryId WHERE id = @id;
+      END
+      ELSE IF (SELECT COUNT(*) FROM ImportRules WHERE user_id = @userId) < @max
+      BEGIN
+        SET @id = NEWID();
+        INSERT INTO ImportRules (id, user_id, category_id, pattern) VALUES (@id, @userId, @categoryId, @pattern);
+      END
+      SELECT @id AS id;
+    `);
+    const id = res.recordset[0]?.id;
+    if (!id) throw httpError(409, `You already have ${MAX_IMPORT_RULES} rules. Delete some before adding more.`);
+
+    const read = new mssql.Request(tx);
+    read.input('id', mssql.UniqueIdentifier, id);
+    return (await read.query(`${IMPORT_RULE_SELECT} WHERE r.id = @id`)).recordset[0];
+  });
+}
+
+export async function deleteImportRule(config, id, userId) {
+  const pool = await getPool(config);
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, id);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('DELETE FROM ImportRules WHERE id = @id AND user_id = @userId');
+  if (!res.rowsAffected[0]) throw httpError(404, 'Rule not found');
+  return { success: true, deleted: true };
 }
 
 // ---- Savings goals ---------------------------------------------------------
