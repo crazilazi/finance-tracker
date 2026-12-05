@@ -24,10 +24,11 @@ async function isRevoked(jti) {
   try {
     return await dbProvider.isUnlockGrantRevoked(dbConfig, jti);
   } catch (err) {
-    // Revocation table unavailable (migration 004 not applied yet): the grant is still
-    // signature- and expiry-checked, so keep serving rather than locking everyone out.
-    console.error('[unlockGrants] revocation lookup failed, treating grant as active:', err.message);
-    return false;
+    // Fail closed: a grant whose revocation cannot be checked is not honoured, so
+    // the request is served in the user's default (locked) mode. This is also what
+    // happens when migration 004 has not been applied.
+    console.error('[unlockGrants] revocation lookup failed, not honouring the grant:', err.message);
+    return true;
   }
 }
 

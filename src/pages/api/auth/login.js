@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getBaseUrl, serializeCookie, OAUTH_STATE_COOKIE } from '../../../lib/auth';
+import { getBaseUrl, serializeCookie, createPkcePair, OAUTH_STATE_COOKIE, OAUTH_PKCE_COOKIE } from '../../../lib/auth';
 
 export default function handler(req, res) {
   if (req.method !== 'GET') {
@@ -11,15 +11,23 @@ export default function handler(req, res) {
 
   if (clientId) {
     // Real GitHub OAuth. The random state is stored in a short-lived cookie
-    // and verified by the callback to prevent login CSRF.
+    // and verified by the callback to prevent login CSRF. The PKCE verifier is
+    // kept the same way and sent with the code exchange, so an intercepted
+    // authorization code is useless on its own.
     const state = crypto.randomBytes(16).toString('hex');
-    res.setHeader('Set-Cookie', serializeCookie(OAUTH_STATE_COOKIE, state, { maxAge: 600, req }));
+    const pkce = createPkcePair();
+    res.setHeader('Set-Cookie', [
+      serializeCookie(OAUTH_STATE_COOKIE, state, { maxAge: 600, req }),
+      serializeCookie(OAUTH_PKCE_COOKIE, pkce.verifier, { maxAge: 600, req }),
+    ]);
 
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: `${getBaseUrl(req)}/api/auth/callback`,
-      scope: 'read:user user:email',
+      // No scope: sign-in only needs the public profile (numeric id and login)
       state,
+      code_challenge: pkce.challenge,
+      code_challenge_method: 'S256',
     });
     { res.redirect(`https://github.com/login/oauth/authorize?${params.toString()}`); return; }
   }

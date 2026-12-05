@@ -27,7 +27,7 @@ export async function authenticate(req) {
     return { error: 401, reason: 'no-identity' };
   }
 
-  if (state.sessionVersion !== null && (Number(user.sv) || 0) !== state.sessionVersion) {
+  if ((Number(user.sv) || 0) !== state.sessionVersion) {
     return { error: 401, reason: 'signed-out-elsewhere' };
   }
   if (state.revoked) return { error: 401, reason: 'logged-out' };
