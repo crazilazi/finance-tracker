@@ -303,6 +303,13 @@ export const setPaidEpic = (action$) =>
     })
   );
 
+/** For components that write through apiFetch themselves (restoring a deleted entry). */
+export const refreshAllEpic = (action$) =>
+  action$.pipe(
+    ofType('expenses/refreshAll'),
+    mergeMap(() => of(...refreshAll()))
+  );
+
 export const bulkSyncEpic = (action$) =>
   action$.pipe(
     ofType('expenses/bulkSync'),
