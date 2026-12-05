@@ -407,3 +407,20 @@ html, body, #root {
 }
 
 /* Floating selection bar compactness on mobile is handled via the useViewport hook */
+
+/* ─── Touch devices ───────────────────────────────────────────
+   iOS Safari zooms the page when a focused field's text is under 16px.
+   Fields are 14px by design, so on touch-first devices they are raised to
+   16px. The line height is pinned to the 22px of the 14px design, so the
+   controls keep their height. Large fields are already 16px.
+   ───────────────────────────────────────────────────────────── */
+@media (pointer: coarse) {
+  input.ant-input:not(.ant-input-lg),
+  textarea.ant-input,
+  .ant-input-number-input,
+  .ant-select-single .ant-select-input,
+  .ant-picker .ant-picker-input > input {
+    font-size: 16px !important;
+    line-height: 22px !important;
+  }
+}

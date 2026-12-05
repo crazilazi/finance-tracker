@@ -12,7 +12,6 @@ export default function Document() {
         <meta name="description" content="A modern personal finance tracker" />
         <meta name="format-detection" content="telephone=no" />
         <meta name="mobile-web-app-capable" content="yes" />
-        <meta name="theme-color" content="#0b0f19" />
         <link rel="apple-touch-icon" href="/icons/icon-192x192.png" />
         <link rel="manifest" href="/manifest.json" />
       </Head>
