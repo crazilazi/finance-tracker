@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { Card, Radio, Switch, InputNumber, Input, Button, Alert, Divider, Tag, Space, Popconfirm } from 'antd';
-import { LockOutlined, ReloadOutlined, SaveOutlined, LogoutOutlined } from '@ant-design/icons';
+import { App, Card, Radio, Switch, InputNumber, Input, Button, Alert, Divider, Tag, Space, Popconfirm } from 'antd';
+import { LockOutlined, ReloadOutlined, SaveOutlined, LogoutOutlined, DownloadOutlined } from '@ant-design/icons';
 import { selectCan, setUnlockPromptOpen } from '../../expenses/expensesSlice';
+import { apiFetch } from '../../../lib/apiClient';
+import { backupFileName } from '../../../utils/backupFormat.mjs';
 
 const MODE_HELP = {
   hidden: 'Every amount is removed before it leaves the server. Charts keep their shape, numbers show as ₹•••••.',
@@ -20,6 +22,31 @@ export default function SettingsTab() {
   const [form, setForm] = useState({ defaultMode: 'hidden', maskCategoryNames: false, unlockMinutes: 15, demoSeed: 20260912 });
   const [pin, setPin] = useState('');
   const [clearPin, setClearPin] = useState(false);
+  const { message } = App.useApp();
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  // The backup holds real amounts, so the server only gives it to an unlocked tab
+  const downloadBackup = async () => {
+    if (!can.export) { dispatch(setUnlockPromptOpen(true)); return; }
+    setBackupBusy(true);
+    try {
+      const { body: backup } = await apiFetch('/api/backup');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = backupFileName(backup.exportedAt);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      const { categories, expenses } = backup.counts;
+      message.success(`Backup saved: ${expenses} entries in ${categories} categories`);
+    } catch (err) {
+      message.error(`Could not create the backup: ${err.message}`);
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   useEffect(() => {
     setForm({
@@ -172,6 +199,22 @@ export default function SettingsTab() {
               Sign out other devices
             </Button>
           </Popconfirm>
+        </div>
+      </Card>
+
+      <Card title="💾 Backup" className="bg-dark-card border-dark-border text-white shadow-xl">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 320px' }}>
+            <div className="font-semibold text-sm">Download everything as one file</div>
+            <div className="text-xs text-gray-400">
+              Categories with their budgets, every entry, goals, loans and prepayments, import rules, archived years and these settings.
+              The PIN is not included. The file holds your real amounts and is not encrypted, so keep it somewhere private.
+              To restore from it, run <code>node scripts/restore-backup.js</code> (see the README).
+            </div>
+          </div>
+          <Button icon={<DownloadOutlined />} onClick={downloadBackup} loading={backupBusy}>
+            Download backup
+          </Button>
         </div>
       </Card>
 

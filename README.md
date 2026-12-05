@@ -187,6 +187,16 @@ node scripts/archive-old-expenses.js --restore --apply          # put every arch
 ```
 Totals, charts and the opening balance then start from zero at the cut-off month. Savings goals linked to a category absorb its archived total into their starting amount, so their progress does not change. The move is one transaction, rows keep their ids, and a restore reverses it exactly. A restore refuses if you have since added an entry for an archived month and category, or deleted a category that archived rows use; archive unused categories instead of deleting them.
 
+**Backup and restore.** Settings > **Download backup** saves one JSON file with everything you have entered: categories with their budgets and card days, every entry, goals, loans and prepayments, statement import rules, archived years and your settings. It needs an unlocked tab, because the file holds real amounts. The file is not encrypted, and the PIN is never in it.
+
+To restore, run the script with the admin connection:
+```bash
+node scripts/restore-backup.js --file finance-tracker-backup-2026-12-05.json                     # check the file, show what would be restored, change nothing
+node scripts/restore-backup.js --file finance-tracker-backup-2026-12-05.json --apply             # restore into an account with no data
+node scripts/restore-backup.js --file finance-tracker-backup-2026-12-05.json --apply --replace   # delete the account's data first, then restore
+```
+A restore is one transaction. Rows keep their ids, the account's current PIN is kept, and at the end the script counts what is in the database and compares it with the file, including the total of all entries; any difference rolls everything back. Without `--replace` it refuses to touch an account that already has data. On a new database, apply the migrations and sign in once first, so the account exists. Sessions and the audit trail are not part of a backup, and paid dates are restored to the millisecond.
+
 **A least-privilege login for the app.** The app only reads and writes rows, so it should not connect as the server admin. With the admin `DATABASE_URL` in your local `.env`, run:
 ```bash
 node scripts/create-app-db-user.js

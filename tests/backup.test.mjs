@@ -1,0 +1,200 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildBackup, validateBackup, countBackup, backupFileName, settingsForBackup, BACKUP_FORMAT } from '../src/utils/backupFormat.mjs';
+import { restoreBackup, countDifferences } from '../scripts/restore-backup.js';
+
+const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const FOOD = id(1), LOAN_CAT = id(2), SALARY = id(3);
+
+// Rows as the database provider returns them
+const parts = () => ({
+  username: 'owner',
+  categories: [
+    { id: FOOD, name: 'Food', type: 'Expense', icon: '🍔', color: null, is_recurring: true, archived: false, default_amount: 5000, budget_amount: 6000, cadence: 'monthly', card_statement_day: null, card_due_day: null },
+    { id: LOAN_CAT, name: 'Home Loan', type: 'EMI', icon: null, color: null, is_recurring: true, archived: false, default_amount: null, budget_amount: null, cadence: null, card_statement_day: null, card_due_day: null },
+    { id: SALARY, name: 'Salary', type: 'Income', icon: null, color: null, is_recurring: false, archived: false, default_amount: null, budget_amount: null, cadence: null, card_statement_day: null, card_due_day: null },
+  ],
+  expenses: [
+    { id: id(10), month: '2026-11', category_id: FOOD, type: 'Expense', amount: 4500.5, notes: 'swiggy', sheet: null, paid_at: new Date('2026-11-05T10:00:00.000Z') },
+    { id: id(11), month: '2026-11', category_id: LOAN_CAT, type: 'EMI', amount: 32000, notes: null, sheet: null, paid_at: null },
+    { id: id(12), month: '2026-11', category_id: SALARY, type: 'Income', amount: 150000, notes: null, sheet: null, paid_at: null },
+  ],
+  goals: [{ id: id(20), name: 'Emergency fund', category_id: null, target_amount: 300000, target_month: '2027-12', expected_annual_rate: 6.5, starting_amount: 10000, created_at: new Date('2026-01-01T00:00:00.000Z') }],
+  loans: [{ id: id(30), name: 'Home', category_id: LOAN_CAT, principal: 3000000, annual_rate: 8.5, tenure_months: 240, start_month: '2024-01', emi_amount: null, created_at: new Date('2024-01-01T00:00:00.000Z') }],
+  prepayments: [{ id: id(31), loan_id: id(30).toUpperCase(), month: '2026-03', amount: 100000, mode: 'tenure', created_at: null }],
+  importRules: [{ id: id(40), pattern: 'swiggy', category_id: FOOD, created_at: null }],
+  archivedExpenses: [{ id: id(50), month: '2023-05', category_id: FOOD, type: 'Expense', amount: 3000, notes: null, sheet: null, paid_at: null, archived_at: new Date('2026-06-01T00:00:00.000Z') }],
+  settings: { privacy: { defaultMode: 'hidden', unlockMinutes: 15, unlockPinHash: 'scrypt$salt$hash', demoSeed: 7 }, other: { a: 1 } },
+});
+const backup = () => buildBackup(parts(), new Date('2026-12-05T08:00:00.000Z'));
+// What a file read back from disk looks like
+const fromFile = (doc = backup()) => JSON.parse(JSON.stringify(doc));
+
+test('buildBackup holds every kind of row and counts them', () => {
+  const doc = backup();
+  assert.equal(doc.format, BACKUP_FORMAT);
+  assert.equal(doc.version, 1);
+  assert.equal(doc.exportedAt, '2026-12-05T08:00:00.000Z');
+  assert.deepEqual(doc.counts, { categories: 3, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, importRules: 1, archivedExpenses: 1 });
+  assert.equal(doc.expenses[0].paid_at, '2026-11-05T10:00:00.000Z');
+  // A prepayment is nested under its loan, whatever the case of the id
+  assert.deepEqual(doc.loans[0].prepayments.map(p => p.id), [id(31)]);
+  assert.equal(backupFileName(doc.exportedAt), 'finance-tracker-backup-2026-12-05.json');
+});
+
+test('the PIN hash never goes into a backup', () => {
+  const doc = backup();
+  assert.equal(JSON.stringify(doc).includes('scrypt'), false);
+  assert.deepEqual(doc.settings, { privacy: { defaultMode: 'hidden', unlockMinutes: 15, demoSeed: 7 }, other: { a: 1 } });
+  assert.equal(settingsForBackup(null), null);
+});
+
+test('a backup written by buildBackup validates after a round trip through JSON', () => {
+  const { errors, counts } = validateBackup(fromFile());
+  assert.deepEqual(errors, []);
+  assert.equal(counts.expenses, 3);
+  // An account with nothing in it is a valid backup too
+  assert.deepEqual(validateBackup(fromFile(buildBackup({}))).errors, []);
+});
+
+test('validateBackup rejects files that are not backups', () => {
+  assert.match(validateBackup(null).errors[0], /not a backup/);
+  assert.match(validateBackup([]).errors[0], /not a backup/);
+  assert.match(validateBackup({ format: 'something-else' }).errors[0], /not a backup/);
+  assert.match(validateBackup({ ...fromFile(), version: 2 }).errors[0], /version 2 is not supported/);
+  const noList = fromFile(); delete noList.expenses;
+  assert.match(validateBackup(noList).errors[0], /"expenses" is missing/);
+});
+
+test('validateBackup catches what the database would refuse', () => {
+  const firstError = (change) => { const doc = fromFile(); change(doc); return validateBackup(doc).errors[0] || ''; };
+
+  assert.match(firstError(d => { d.expenses[0].category_id = id(99); }), /expenses\[0\]: category_id points at a category that is not in the file/);
+  assert.match(firstError(d => { d.expenses[1].category_id = FOOD; }), /second entry for 2026-11 in the same category/);
+  assert.match(firstError(d => { d.expenses[0].month = '2026-13'; }), /month "2026-13" is not YYYY-MM/);
+  assert.match(firstError(d => { d.expenses[0].amount = '4500'; }), /amount is not a number/);
+  assert.match(firstError(d => { d.expenses[1].id = d.expenses[0].id; }), /is used twice/);
+  assert.match(firstError(d => { d.categories[1].name = 'food'; d.categories[1].type = 'Expense'; }), /second category named "food" of type Expense/);
+  assert.match(firstError(d => { d.categories[0].type = 'Fun'; }), /type "Fun" is not one of/);
+  assert.match(firstError(d => { d.goals[0].category_id = id(99); }), /goals\[0\]: category_id/);
+  assert.match(firstError(d => { d.loans[0].tenure_months = 0; }), /tenure_months/);
+  assert.match(firstError(d => { d.loans[0].prepayments[0].mode = 'both'; }), /mode is not "tenure" or "emi"/);
+  assert.match(firstError(d => { d.importRules[0].pattern = 'sw'; }), /pattern must be 3 to 100 characters/);
+  assert.match(firstError(d => { d.importRules.push({ ...d.importRules[0], id: id(41), pattern: 'SWIGGY' }); }), /second rule for "SWIGGY"/);
+  assert.match(firstError(d => { d.archivedExpenses[0].id = d.expenses[0].id; }), /is used twice/);
+});
+
+test('validateBackup lists at most 20 problems', () => {
+  const doc = fromFile();
+  doc.expenses = Array.from({ length: 50 }, (_, i) => ({ id: `bad-${i}`, month: 'x', category_id: null, type: 'x', amount: null }));
+  assert.equal(validateBackup(doc).errors.length, 20);
+});
+
+// ── restoreBackup against a scripted stand-in for the database driver ──────────
+
+const EMPTY = { categories: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, importRules: 0, archivedExpenses: 0 };
+
+/**
+ * Records every query. `countsQueue` answers the "what is in the account"
+ * query, in order (before the restore, then after it).
+ */
+function fakeDb({ countsQueue, tables = { importRules: 1, archive: 1 }, types = ['Expense', 'Income', 'EMI', 'Saving'], settings = null }) {
+  const calls = [];
+  const request = () => {
+    const inputs = {};
+    return {
+      input(name, _type, value) { inputs[name] = value; },
+      async query(sql) {
+        calls.push({ sql, inputs });
+        if (/OBJECT_ID\('ImportRules', 'U'\) AS importRules/.test(sql)) return { recordset: [tables] };
+        if (/AS categories,/.test(sql)) return { recordset: [countsQueue.shift()] };
+        if (/SELECT name FROM Types/.test(sql)) return { recordset: types.map(name => ({ name })) };
+        if (/SELECT settings FROM UserSettings/.test(sql)) return { recordset: settings ? [{ settings: JSON.stringify(settings) }] : [] };
+        return { recordset: [] };
+      },
+    };
+  };
+  const writes = () => calls.filter(c => /\b(INSERT INTO|DELETE|UPDATE|CREATE TABLE)\b/.test(c.sql));
+  const inserted = (table) => {
+    const call = calls.find(c => new RegExp(`INSERT INTO ${table} \\(`).test(c.sql));
+    return call ? JSON.parse(call.inputs.rows) : null;
+  };
+  return { request, calls, writes, inserted };
+}
+
+const USER = id(900);
+
+test('restore into an empty account inserts every table, parents first, and verifies the result', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(doc)] });
+  const result = await restoreBackup(db.request, doc, USER);
+  assert.deepEqual(result, countBackup(doc));
+
+  const order = db.writes().map(c => (c.sql.match(/INSERT INTO (\w+)|CREATE TABLE (\w+)|(DELETE)|UPDATE (\w+)/) || []).slice(1).find(Boolean));
+  assert.deepEqual(order, ['Categories', 'Expenses', 'SavingsGoals', 'Loans', 'LoanPrepayments', 'ImportRules', 'Expenses_Archive', 'Expenses_Archive', 'UserSettings']);
+  assert.ok(db.writes().every(c => c.inputs.userId === USER));
+
+  assert.equal(db.inserted('Categories').length, 3);
+  assert.deepEqual(db.inserted('Categories')[0].is_recurring, 1);          // bits go as 0/1
+  assert.equal(db.inserted('Expenses')[0].paid_at, '2026-11-05T10:00:00.000');
+  assert.equal(db.inserted('Expenses')[1].paid_at, null);
+  assert.deepEqual(db.inserted('LoanPrepayments').map(p => p.loan_id), [id(30)]);
+  assert.equal(db.inserted('Loans')[0].prepayments, undefined);
+});
+
+test('restore refuses an account that has data unless --replace is given, before writing anything', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [{ ...EMPTY, categories: 2 }] });
+  await assert.rejects(restoreBackup(db.request, doc, USER), /already has data/);
+  assert.equal(db.writes().length, 0);
+});
+
+test('with replace, the account is emptied first, children before parents', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [{ ...EMPTY, categories: 2, expenses: 9, expenseTotal: 100 }, countBackup(doc)] });
+  await restoreBackup(db.request, doc, USER, { replace: true });
+  const [first, second] = db.writes();
+  const deleted = [...first.sql.matchAll(/DELETE (?:p )?FROM (\w+)/g)].map(m => m[1]);
+  assert.deepEqual(deleted, ['ImportRules', 'Expenses_Archive', 'LoanPrepayments', 'Loans', 'SavingsGoals', 'Expenses', 'Categories']);
+  assert.match(second.sql, /INSERT INTO Categories/);
+});
+
+test('tables that do not exist are neither emptied nor counted', async () => {
+  const doc = fromFile(); doc.importRules = []; doc.archivedExpenses = [];
+  const db = fakeDb({ tables: { importRules: null, archive: null }, countsQueue: [{ ...EMPTY, expenses: 1 }, countBackup(doc)] });
+  await restoreBackup(db.request, doc, USER, { replace: true });
+  const sql = db.calls.map(c => c.sql).join('\n');
+  assert.equal(/ImportRules WHERE|Expenses_Archive WHERE|INSERT INTO ImportRules|INSERT INTO Expenses_Archive/.test(sql), false);
+});
+
+test('rules in the file need the ImportRules table; a missing type stops the restore too', async () => {
+  const doc = fromFile();
+  const noTable = fakeDb({ tables: { importRules: null, archive: 1 }, countsQueue: [EMPTY] });
+  await assert.rejects(restoreBackup(noTable.request, doc, USER), /no ImportRules table/);
+  assert.equal(noTable.writes().length, 0);
+
+  const noType = fakeDb({ types: ['Expense', 'Income'], countsQueue: [EMPTY] });
+  await assert.rejects(restoreBackup(noType.request, doc, USER), /no row for: EMI/);
+  assert.equal(noType.writes().length, 0);
+});
+
+test('a database that does not match the file afterwards fails the restore', async () => {
+  const doc = fromFile();
+  const wrong = { ...countBackup(doc), expenses: 2, expenseTotal: 36500.5 };
+  const db = fakeDb({ countsQueue: [EMPTY, wrong] });
+  await assert.rejects(restoreBackup(db.request, doc, USER), /does not match the backup.*expenses: file 3, database 2.*expenseTotal/);
+});
+
+test('settings are restored but the PIN on the account is kept', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(doc)], settings: { privacy: { defaultMode: 'real', unlockPinHash: 'scrypt$current$pin' } } });
+  await restoreBackup(db.request, doc, USER);
+  const written = JSON.parse(db.calls.find(c => /UPDATE UserSettings/.test(c.sql)).inputs.settings);
+  assert.deepEqual(written, { privacy: { defaultMode: 'hidden', unlockMinutes: 15, demoSeed: 7, unlockPinHash: 'scrypt$current$pin' }, other: { a: 1 } });
+});
+
+test('countDifferences compares the total in paise', () => {
+  const a = { ...EMPTY, expenseTotal: 0.1 + 0.2 };
+  assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.3 }), []);
+  assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.31, goals: 1 }), ['expenseTotal', 'goals']);
+});
