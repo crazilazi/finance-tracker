@@ -490,27 +490,38 @@ export const saveSettingsEpic = (action$, state$) =>
   );
 
 /** Unlock: obtain a grant, store it for this tab only, then reload everything as real data. */
+/** What follows a granted unlock, however it was earned (PIN or passkey). */
+function unlocked(grant) {
+  setUnlockToken(grant.token, grant.expiresAt);
+  return of(
+    setUnlockError(null),
+    setUnlockPromptOpen(false),
+    setPrivacy({ mode: 'real', unlocked: true, unlockExpiresAt: grant.expiresAt }),
+    setLastNotice('Unlocked for this tab'),
+    ...refreshAll(),
+    { type: 'expenses/fetchLoans' },
+    // Settings carry the demo seed only for unlocked requests
+    { type: 'expenses/fetchSettings' },
+  );
+}
+
 export const unlockEpic = (action$) =>
   action$.pipe(
     ofType('expenses/unlock'),
     mergeMap(action =>
       from(apiFetch('/api/privacy/unlock', { method: 'POST', body: JSON.stringify({ pin: action.payload?.pin || undefined }) })).pipe(
-        mergeMap(({ body }) => {
-          setUnlockToken(body.token, body.expiresAt);
-          return of(
-            setUnlockError(null),
-            setUnlockPromptOpen(false),
-            setPrivacy({ mode: 'real', unlocked: true, unlockExpiresAt: body.expiresAt }),
-            setLastNotice('Unlocked for this tab'),
-            ...refreshAll(),
-            { type: 'expenses/fetchLoans' },
-            // Settings carry the demo seed only for unlocked requests
-            { type: 'expenses/fetchSettings' },
-          );
-        }),
+        mergeMap(({ body }) => unlocked(body)),
         catchError(err => of(setUnlockError({ text: err.message, retryAt: err.retryAt || null })))
       )
     )
+  );
+
+// A grant earned outside this file: the unlock dialog trades a fingerprint,
+// face or screen-lock answer for one (see lib/passkeyClient.js) and hands it over.
+export const unlockGrantedEpic = (action$) =>
+  action$.pipe(
+    ofType('expenses/unlockGranted'),
+    mergeMap(action => unlocked(action.payload))
   );
 
 export const extendUnlockEpic = (action$) =>

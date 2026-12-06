@@ -1122,6 +1122,136 @@ export async function resetPinAttempts(config, userId) {
   `);
 }
 
+// ---- Unlock passkeys (see src/lib/passkeys.js, migration 013) -------------------
+//
+// Devices registered to unlock with a fingerprint, a face or the screen lock,
+// and the one-time challenges they sign. Without the tables (the app deployed
+// before the migration ran) nothing is registered and nothing can be added.
+
+let passkeyTablesSeen = false;
+async function hasPasskeyTables(pool) {
+  if (passkeyTablesSeen) return true;
+  const res = await pool.request().query(`SELECT OBJECT_ID('UnlockPasskeys', 'U') AS passkeys, OBJECT_ID('UnlockChallenges', 'U') AS challenges`);
+  passkeyTablesSeen = !!res.recordset[0]?.passkeys && !!res.recordset[0]?.challenges;
+  return passkeyTablesSeen;
+}
+const PASSKEYS_MISSING = 'Fingerprint and face unlock needs a database update that has not been applied yet (migration 013). Run node scripts/migrate-to-sql.js.';
+
+/** What the Settings tab lists: { available, passkeys: [{ id, name, synced, created_at, last_used_at }] }. Never the keys. */
+export async function listPasskeys(config, userId) {
+  const pool = await getPool(config);
+  if (!(await hasPasskeyTables(pool))) return { available: false, passkeys: [] };
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('SELECT id, name, synced, created_at, last_used_at FROM UnlockPasskeys WHERE user_id = @userId ORDER BY created_at');
+  return { available: true, passkeys: res.recordset };
+}
+
+/** The credentials to offer and verify against: [{ id, credentialId, publicKey (Buffer), counter, transports: [] }]. */
+export async function getPasskeyCredentials(config, userId) {
+  const pool = await getPool(config);
+  if (!(await hasPasskeyTables(pool))) return [];
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('SELECT id, credential_id, public_key, counter, transports FROM UnlockPasskeys WHERE user_id = @userId ORDER BY created_at');
+  return res.recordset.map(r => ({
+    id: r.id,
+    credentialId: r.credential_id,
+    publicKey: r.public_key,
+    counter: Number(r.counter) || 0,
+    transports: r.transports ? r.transports.split(',') : [],
+  }));
+}
+
+/** Remembers a challenge for `ttlSeconds`, and clears the user's expired ones. */
+export async function savePasskeyChallenge(config, userId, purpose, challenge, ttlSeconds = 300) {
+  const pool = await getPool(config);
+  if (!(await hasPasskeyTables(pool))) throw httpError(409, PASSKEYS_MISSING);
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('purpose', mssql.VarChar(10), purpose);
+  req.input('challenge', mssql.VarChar(200), challenge);
+  req.input('ttl', mssql.Int, ttlSeconds);
+  await req.query(`
+    DELETE FROM UnlockChallenges WHERE user_id = @userId AND expires_at <= SYSUTCDATETIME();
+    INSERT INTO UnlockChallenges (user_id, purpose, challenge, expires_at)
+    VALUES (@userId, @purpose, @challenge, DATEADD(SECOND, @ttl, SYSUTCDATETIME()));
+  `);
+}
+
+/**
+ * True when this exact challenge was issued to this user for this purpose and
+ * has not expired. The row is deleted in the same statement, so a challenge
+ * (and the answer signed over it) is accepted once, also under parallel requests.
+ */
+export async function consumePasskeyChallenge(config, userId, purpose, challenge) {
+  const pool = await getPool(config);
+  if (!(await hasPasskeyTables(pool))) return false;
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('purpose', mssql.VarChar(10), purpose);
+  req.input('challenge', mssql.VarChar(200), String(challenge).slice(0, 200));
+  // Expiry is compared in SQL so the server's time zone setting cannot shift it
+  const res = await req.query(`
+    DELETE FROM UnlockChallenges
+    OUTPUT CASE WHEN deleted.expires_at > SYSUTCDATETIME() THEN 1 ELSE 0 END AS live
+    WHERE user_id = @userId AND purpose = @purpose AND challenge = @challenge COLLATE Latin1_General_BIN2;
+  `);
+  return res.recordset.length === 1 && res.recordset[0].live === 1;
+}
+
+export async function addPasskey(config, userId, { credentialId, publicKey, counter, transports, synced, name }, maxPerUser = 10) {
+  const pool = await getPool(config);
+  if (!(await hasPasskeyTables(pool))) throw httpError(409, PASSKEYS_MISSING);
+  return withTransaction(pool, async (tx) => {
+    const count = new mssql.Request(tx);
+    count.input('userId', mssql.UniqueIdentifier, userId);
+    count.input('credentialId', mssql.VarChar(1400), credentialId);
+    const existing = await count.query(`
+      SELECT (SELECT COUNT(*) FROM UnlockPasskeys WITH (UPDLOCK, HOLDLOCK) WHERE user_id = @userId) AS mine,
+             (SELECT COUNT(*) FROM UnlockPasskeys WHERE credential_id = @credentialId) AS same
+    `);
+    if (existing.recordset[0].same > 0) throw httpError(409, 'This device is already registered.');
+    if (existing.recordset[0].mine >= maxPerUser) throw httpError(409, `At most ${maxPerUser} devices can be registered. Remove one first.`);
+    const id = crypto.randomUUID();
+    const req = new mssql.Request(tx);
+    req.input('id', mssql.UniqueIdentifier, id);
+    req.input('userId', mssql.UniqueIdentifier, userId);
+    req.input('credentialId', mssql.VarChar(1400), credentialId);
+    req.input('publicKey', mssql.VarBinary(mssql.MAX), publicKey);
+    req.input('counter', mssql.BigInt, counter || 0);
+    req.input('transports', mssql.VarChar(255), transports || null);
+    req.input('synced', mssql.Bit, synced ? 1 : 0);
+    req.input('name', mssql.NVarChar(100), name);
+    await req.query(`
+      INSERT INTO UnlockPasskeys (id, user_id, credential_id, public_key, counter, transports, synced, name)
+      VALUES (@id, @userId, @credentialId, @publicKey, @counter, @transports, @synced, @name)
+    `);
+    return { id, name, synced: !!synced };
+  });
+}
+
+/** After a successful unlock: the counter the device reported, and when. */
+export async function touchPasskey(config, id, userId, counter) {
+  const pool = await getPool(config);
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, id);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('counter', mssql.BigInt, counter || 0);
+  await req.query('UPDATE UnlockPasskeys SET counter = @counter, last_used_at = SYSUTCDATETIME() WHERE id = @id AND user_id = @userId');
+}
+
+export async function deletePasskey(config, id, userId) {
+  const pool = await getPool(config);
+  if (!(await hasPasskeyTables(pool))) throw httpError(409, PASSKEYS_MISSING);
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, id);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('DELETE FROM UnlockPasskeys WHERE id = @id AND user_id = @userId');
+  if (res.rowsAffected[0] === 0) throw httpError(404, 'That device is not registered.');
+  return { deleted: true };
+}
+
 // ---- Unlock-grant revocation (see src/lib/unlockGrants.js) --------------------
 
 export async function isUnlockGrantRevoked(config, jti) {

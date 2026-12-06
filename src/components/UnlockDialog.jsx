@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Modal, Input, Button, Alert } from 'antd';
-import { UnlockOutlined } from '@ant-design/icons';
+import { UnlockOutlined, ScanOutlined } from '@ant-design/icons';
 import { setUnlockPromptOpen, setCurrentPage } from '../features/expenses/expensesSlice';
+import { passkeysSupported, listPasskeys, unlockWithPasskey, passkeyErrorText } from '../lib/passkeyClient';
 
 const minutesLeft = (retryAt, now) => Math.max(1, Math.ceil((retryAt - now) / 60000));
 
 /**
  * Asks for confirmation (and the PIN when one is set) before requesting a
- * server-issued unlock grant for this tab.
+ * server-issued unlock grant for this tab. When a PIN is set and a device is
+ * registered for it, a fingerprint, face or screen lock can stand in for the PIN.
  */
 export default function UnlockDialog() {
   const dispatch = useDispatch();
@@ -25,6 +27,27 @@ export default function UnlockDialog() {
   const disabled = minutes === 0;
 
   useEffect(() => { if (open) setPin(''); }, [open]);
+
+  // Whether to offer the passkey button: the account has a registered device
+  // and this browser can talk to one. Asked each time the dialog opens.
+  const [passkey, setPasskey] = useState({ offered: false, busy: false, error: null });
+  useEffect(() => {
+    if (!open || !hasPin || disabled) return undefined;
+    let live = true;
+    Promise.all([passkeysSupported(), listPasskeys().catch(() => ({ passkeys: [] }))])
+      .then(([supported, list]) => { if (live) setPasskey({ offered: supported && list.passkeys.length > 0, busy: false, error: null }); });
+    return () => { live = false; };
+  }, [open, hasPin, disabled]);
+
+  const usePasskey = () => {
+    setPasskey(p => ({ ...p, busy: true, error: null }));
+    unlockWithPasskey()
+      .then(grant => {
+        setPasskey(p => ({ ...p, busy: false }));
+        dispatch({ type: 'expenses/unlockGranted', payload: grant });
+      })
+      .catch(err => setPasskey(p => ({ ...p, busy: false, error: passkeyErrorText(err) })));
+  };
 
   // Clear the PIN after a failed attempt so the next guess starts empty.
   // Adjusted during render (not in an effect) when the error object changes.
@@ -84,10 +107,18 @@ export default function UnlockDialog() {
       {errorText && (
         <Alert type={lockedOut ? 'warning' : 'error'} showIcon style={{ marginTop: 8 }} title={errorText} />
       )}
+      {passkey.error && (
+        <Alert type="warning" showIcon style={{ marginTop: 8 }} title={passkey.error} />
+      )}
+      {hasPin && !disabled && passkey.offered && (
+        <Button block icon={<ScanOutlined />} onClick={usePasskey} loading={passkey.busy} style={{ marginTop: 12 }}>
+          Use fingerprint, face or screen lock
+        </Button>
+      )}
       {hasPin && !disabled && (
         <Input.Password
           autoFocus
-          placeholder="Enter your PIN"
+          placeholder={passkey.offered ? 'Or enter your PIN' : 'Enter your PIN'}
           value={pin}
           inputMode="numeric"
           maxLength={8}

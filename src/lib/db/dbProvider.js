@@ -57,6 +57,13 @@ export const saveUserSettings = wrap(mssqlProvider.saveUserSettings);
 export const isUnlockGrantRevoked = wrap(mssqlProvider.isUnlockGrantRevoked);
 export const revokeUnlockGrant = wrap(mssqlProvider.revokeUnlockGrant);
 export const reservePinAttempt = wrap(mssqlProvider.reservePinAttempt);
+export const listPasskeys = wrap(mssqlProvider.listPasskeys);
+export const getPasskeyCredentials = wrap(mssqlProvider.getPasskeyCredentials);
+export const savePasskeyChallenge = wrap(mssqlProvider.savePasskeyChallenge);
+export const consumePasskeyChallenge = wrap(mssqlProvider.consumePasskeyChallenge);
+export const addPasskey = wrap(mssqlProvider.addPasskey);
+export const touchPasskey = wrap(mssqlProvider.touchPasskey);
+export const deletePasskey = wrap(mssqlProvider.deletePasskey);
 export const lockPinAttempts = wrap(mssqlProvider.lockPinAttempts);
 export const resetPinAttempts = wrap(mssqlProvider.resetPinAttempts);
 

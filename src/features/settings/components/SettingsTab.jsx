@@ -5,6 +5,7 @@ import { LockOutlined, ReloadOutlined, SaveOutlined, LogoutOutlined, DownloadOut
 import { selectCan, setUnlockPromptOpen } from '../../expenses/expensesSlice';
 import { apiFetch } from '../../../lib/apiClient';
 import { backupFileName } from '../../../utils/backupFormat.mjs';
+import PasskeysCard from './PasskeysCard';
 
 const MODE_HELP = {
   hidden: 'Every amount is removed before it leaves the server. Charts keep their shape, numbers show as ₹•••••.',
@@ -177,6 +178,8 @@ export default function SettingsTab() {
           </div>
         </div>
       </Card>
+
+      <PasskeysCard />
 
       <Card title="🛡️ Sessions" className="bg-dark-card border-dark-border text-white shadow-xl">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
