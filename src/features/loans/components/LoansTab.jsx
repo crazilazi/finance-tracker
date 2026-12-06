@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
+import { describeSeriesChart } from '../../../utils/chartSummary.mjs';
 import { Card, Button, Progress, Tag, Modal, Form, Input, InputNumber, Select, DatePicker, Popconfirm, Empty, Slider, Tooltip, Collapse } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, BankOutlined } from '@ant-design/icons';
 import { Line } from 'react-chartjs-2';
@@ -81,7 +82,7 @@ function LoanCard({ loan, fmt, can, mutate, onEdit, hideAmounts }) {
 
       {schedule.length > 0 && (
         <div style={{ height: 160, marginTop: 8 }}>
-          <Line data={chartData} options={chartOptions} />
+          <Line data={chartData} options={chartOptions} aria-label={describeSeriesChart(`Outstanding balance of ${loan.name}`, chartData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
         </div>
       )}
 

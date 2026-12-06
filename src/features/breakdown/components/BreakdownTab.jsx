@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSelector } from 'react-redux';
+import { describeSeriesChart, describePartsChart } from '../../../utils/chartSummary.mjs';
 import { Card, Row, Col } from 'antd';
 import { Bar, Pie, Line } from 'react-chartjs-2';
 import {
@@ -145,14 +146,14 @@ export default function BreakdownTab() {
         <Col xs={24} lg={16}>
           <Card title="Category Breakdown (Top 12)" className="bg-dark-card border-dark-border text-white shadow-xl">
             <div className="h-[280px]">
-              <Bar data={barData} options={barOptions} />
+              <Bar data={barData} options={barOptions} aria-label={describePartsChart('Total by category', barData, { hidden: hideAmounts, unit: ['category', 'categories'] })} />
             </div>
           </Card>
         </Col>
         <Col xs={24} lg={8}>
           <Card title="Type Split (Expense / EMI / Saving)" className="bg-dark-card border-dark-border text-white shadow-xl">
             <div className="h-[280px] flex justify-center items-center">
-              <Pie data={pieData} options={pieOptions} />
+              <Pie data={pieData} options={pieOptions} aria-label={describePartsChart('Split between expenses, EMIs and savings', pieData, { hidden: hideAmounts, unit: ['type', 'types'] })} />
             </div>
           </Card>
         </Col>
@@ -161,7 +162,7 @@ export default function BreakdownTab() {
       {/* Top Categories Area Timeline */}
       <Card title="Top Spending Categories Over Time (Stacked Area)" className="bg-dark-card border-dark-border text-white shadow-xl">
         <div className="h-[300px]">
-          <Line data={areaData} options={areaOptions} />
+          <Line data={areaData} options={areaOptions} aria-label={describeSeriesChart('Largest categories over time', areaData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
         </div>
       </Card>
     </div>
