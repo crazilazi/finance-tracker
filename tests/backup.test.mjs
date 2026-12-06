@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBackup, validateBackup, countBackup, backupFileName, settingsForBackup, budgetStepsToRestore, BACKUP_FORMAT } from '../src/utils/backupFormat.mjs';
+import { buildBackup, validateBackup, countBackup, backupFileName, settingsForBackup, BACKUP_FORMAT } from '../src/utils/backupFormat.mjs';
 import { restoreBackup, countDifferences } from '../scripts/restore-backup.js';
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -201,6 +201,8 @@ test('countDifferences compares the total in paise', () => {
 });
 
 // ── Budget history (added to the format later, like rate changes) ────────────
+
+import { budgetStepsToRestore } from '../src/utils/backupFormat.mjs';
 
 const STEPS = [
   { id: id(60), category_id: FOOD.toUpperCase(), month: '2026-03', amount: 5000, created_at: new Date('2026-03-02T00:00:00.000Z') },
