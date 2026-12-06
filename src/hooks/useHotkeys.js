@@ -49,7 +49,7 @@ export default function useHotkeys({ onPalette, onNew, onSearch, onUndo, onGoto,
       const now = Date.now();
       if (pendingG.current && now - pendingG.current < 1000) {
         pendingG.current = 0;
-        const map = { d: 'dashboard', t: 'trends', a: 'anomalies', b: 'breakdown', i: 'insights', s: 'simulator', r: 'reconcile', c: 'categories', x: 'data', l: 'loans', o: 'goals', e: 'settings' };
+        const map = { d: 'dashboard', t: 'trends', a: 'anomalies', b: 'breakdown', i: 'insights', s: 'simulator', r: 'reconcile', c: 'categories', x: 'data', l: 'loans', o: 'goals', n: 'networth', e: 'settings' };
         const page = map[e.key.toLowerCase()];
         if (page) { e.preventDefault(); h.onGoto?.(page); }
         return;

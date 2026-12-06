@@ -36,7 +36,7 @@ test('buildBackup holds every kind of row and counts them', () => {
   assert.equal(doc.format, BACKUP_FORMAT);
   assert.equal(doc.version, 1);
   assert.equal(doc.exportedAt, '2026-12-05T08:00:00.000Z');
-  assert.deepEqual(doc.counts, { categories: 3, budgetSteps: 0, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, rateChanges: 1, importRules: 1, archivedExpenses: 1 });
+  assert.deepEqual(doc.counts, { categories: 3, budgetSteps: 0, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, rateChanges: 1, importRules: 1, archivedExpenses: 1, netWorthAccounts: 0, netWorthBalances: 0 });
   assert.equal(doc.expenses[0].paid_at, '2026-11-05T10:00:00.000Z');
   // A prepayment is nested under its loan, whatever the case of the id
   assert.deepEqual(doc.loans[0].prepayments.map(p => p.id), [id(31)]);
@@ -93,7 +93,7 @@ test('validateBackup lists at most 20 problems', () => {
 
 // ── restoreBackup against a scripted stand-in for the database driver ──────────
 
-const EMPTY = { categories: 0, budgetSteps: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, rateChanges: 0, importRules: 0, archivedExpenses: 0 };
+const EMPTY = { categories: 0, budgetSteps: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, rateChanges: 0, importRules: 0, archivedExpenses: 0, netWorthAccounts: 0, netWorthBalances: 0 };
 
 /**
  * Records every query. `countsQueue` answers the "what is in the account"
@@ -198,6 +198,81 @@ test('countDifferences compares the total in paise', () => {
   const a = { ...EMPTY, expenseTotal: 0.1 + 0.2 };
   assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.3 }), []);
   assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.31, goals: 1 }), ['expenseTotal', 'goals']);
+});
+
+// ── Net Worth accounts (added to the format later) ───────────────────────────
+
+const NW_PARTS = {
+  netWorthAccounts: [
+    { id: id(70), name: 'Savings account', kind: 'asset', group_key: 'bank', created_at: new Date('2026-09-01T00:00:00.000Z') },
+    { id: id(71), name: 'Amex dues', kind: 'liability', group_key: 'card', created_at: null },
+  ],
+  netWorthBalances: [
+    { id: id(72), account_id: id(70).toUpperCase(), month: '2026-09', amount: 200000, created_at: new Date('2026-09-30T00:00:00.000Z') },
+    { id: id(73), account_id: id(70), month: '2026-12', amount: 260000.5, created_at: null },
+  ],
+};
+const backupWithNetWorth = () => buildBackup({ ...parts(), ...NW_PARTS }, new Date('2026-12-05T08:00:00.000Z'));
+const NW_TABLES = { importRules: 1, archive: 1, rateChanges: 1, netWorth: 1 };
+
+test('net worth accounts carry their balances and are counted', () => {
+  const doc = backupWithNetWorth();
+  assert.deepEqual(doc.netWorthAccounts, [
+    { id: id(70), name: 'Savings account', kind: 'asset', group: 'bank', created_at: '2026-09-01T00:00:00.000Z', balances: [
+      { id: id(72), month: '2026-09', amount: 200000, created_at: '2026-09-30T00:00:00.000Z' },
+      { id: id(73), month: '2026-12', amount: 260000.5, created_at: null },
+    ] },
+    { id: id(71), name: 'Amex dues', kind: 'liability', group: 'card', created_at: null, balances: [] },
+  ]);
+  assert.equal(doc.counts.netWorthAccounts, 2);
+  assert.equal(doc.counts.netWorthBalances, 2);
+  assert.deepEqual(validateBackup(fromFile(doc)).errors, []);
+  assert.deepEqual(backup().netWorthAccounts, [], 'no accounts, or no tables yet: an empty list');
+});
+
+test('a backup made before net worth existed still validates and restores', async () => {
+  const doc = fromFile();
+  delete doc.netWorthAccounts;
+  const { errors, counts } = validateBackup(doc);
+  assert.deepEqual(errors, []);
+  assert.equal(counts.netWorthAccounts, 0);
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(doc)] }); // default tables: no net worth tables either
+  await restoreBackup(db.request, doc, USER);
+  assert.equal(db.inserted('NetWorthAccounts'), null);
+});
+
+test('validateBackup checks net worth accounts', () => {
+  const firstError = (change) => { const doc = fromFile(backupWithNetWorth()); change(doc); return validateBackup(doc).errors[0]; };
+  assert.match(firstError(d => { d.netWorthAccounts = 'none'; }), /"netWorthAccounts" is not a list/);
+  assert.match(firstError(d => { d.netWorthAccounts[0].kind = 'debt'; }), /kind is not "asset" or "liability"/);
+  assert.match(firstError(d => { d.netWorthAccounts[0].group = 'Bank!'; }), /group is not valid/);
+  assert.match(firstError(d => { d.netWorthAccounts[1].name = 'SAVINGS ACCOUNT'; d.netWorthAccounts[1].kind = 'asset'; }), /second asset named/);
+  assert.match(firstError(d => { delete d.netWorthAccounts[1].balances; }), /balances is not a list/);
+  assert.match(firstError(d => { d.netWorthAccounts[0].balances[1].month = '2026-09'; }), /second balance for 2026-09/);
+  assert.match(firstError(d => { d.netWorthAccounts[0].balances[0].amount = -1; }), /amount is not a number/);
+  assert.match(firstError(d => { d.netWorthAccounts[0].balances[0].id = d.netWorthAccounts[1].id; }), /is used twice/);
+});
+
+test('restore writes net worth accounts, then their balances, and empties them first with replace', async () => {
+  const doc = fromFile(backupWithNetWorth());
+  const db = fakeDb({ tables: NW_TABLES, countsQueue: [{ ...EMPTY, netWorthAccounts: 4, netWorthBalances: 9 }, countBackup(doc)] });
+  const result = await restoreBackup(db.request, doc, USER, { replace: true });
+  assert.equal(result.netWorthAccounts, 2);
+  assert.match(db.writes()[0].sql, /DELETE FROM NetWorthAccounts WHERE user_id = @userId/);
+  const order = db.writes().map(c => (c.sql.match(/INSERT INTO (\w+)/) || [])[1]).filter(Boolean);
+  assert.ok(order.indexOf('NetWorthAccounts') !== -1 && order.indexOf('NetWorthAccounts') < order.indexOf('NetWorthBalances'));
+  assert.deepEqual(db.inserted('NetWorthAccounts')[0], { id: id(70), name: 'Savings account', kind: 'asset', group: 'bank', created_at: '2026-09-01T00:00:00.000' });
+  assert.deepEqual(db.inserted('NetWorthBalances'), [
+    { id: id(72), month: '2026-09', amount: 200000, created_at: '2026-09-30T00:00:00.000', account_id: id(70) },
+    { id: id(73), month: '2026-12', amount: 260000.5, created_at: null, account_id: id(70) },
+  ]);
+});
+
+test('net worth accounts in the file need the tables', async () => {
+  const doc = fromFile(backupWithNetWorth());
+  const db = fakeDb({ countsQueue: [EMPTY] });
+  await assert.rejects(restoreBackup(db.request, doc, USER), /no NetWorthAccounts table/);
+  assert.equal(db.writes().length, 0);
 });
 
 // ── Budget history (added to the format later, like rate changes) ────────────

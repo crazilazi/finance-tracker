@@ -19,6 +19,7 @@ const ReconcileTab = lazy(() => import('./features/expenses/components/Statement
 const CategoriesTab = lazy(() => import('./features/categories/components/CategoryManagerTab'));
 const LoansTab = lazy(() => import('./features/loans/components/LoansTab'));
 const GoalsTab = lazy(() => import('./features/goals/components/GoalsTab'));
+const NetWorthTab = lazy(() => import('./features/networth/components/NetWorthTab'));
 const SettingsTab = lazy(() => import('./features/settings/components/SettingsTab'));
 const DataTableTab = lazy(() => import('./features/expenses/components/DataTableTab'));
 
@@ -43,6 +44,7 @@ const PAGES = [
   { key: 'reconcile',  label: 'Reconcile',        icon: '🔄', shortcut: 'G R' },
   { key: 'loans',      label: 'Loans',            icon: '🏦', shortcut: 'G L' },
   { key: 'goals',      label: 'Goals',            icon: '🎯', shortcut: 'G O' },
+  { key: 'networth',   label: 'Net Worth',        icon: '💰', shortcut: 'G N' },
   { key: 'categories', label: 'Categories',       icon: '🏷️', shortcut: 'G C' },
   { key: 'data',       label: 'Data Table',       icon: '📋', shortcut: 'G X' },
   { key: 'settings',   label: 'Settings',         icon: '⚙️', shortcut: 'G E' },
@@ -247,6 +249,7 @@ export default function App() {
       case 'reconcile':  TabComponent = <ReconcileTab />; break;
       case 'loans':      TabComponent = <LoansTab />; break;
       case 'goals':      TabComponent = <GoalsTab />; break;
+      case 'networth':   TabComponent = <NetWorthTab />; break;
       case 'categories': TabComponent = <CategoriesTab />; break;
       case 'settings':   TabComponent = <SettingsTab />; break;
       case 'data':       TabComponent = <DataTableTab onEdit={handleEdit} onCopyTemplate={() => setCopyModalOpen(true)} onScanMissing={() => setScannerModalOpen(true)} />; break;

@@ -91,5 +91,11 @@ export const deleteRateChange = wrap(mssqlProvider.deleteRateChange);
 export const getBudgetHistory = wrap(mssqlProvider.getBudgetHistory);
 export const saveBudgetStep = wrap(mssqlProvider.saveBudgetStep);
 export const deleteBudgetStep = wrap(mssqlProvider.deleteBudgetStep);
+export const getNetWorth = wrap(mssqlProvider.getNetWorth);
+export const createNetWorthAccount = wrap(mssqlProvider.createNetWorthAccount);
+export const updateNetWorthAccount = wrap(mssqlProvider.updateNetWorthAccount);
+export const deleteNetWorthAccount = wrap(mssqlProvider.deleteNetWorthAccount);
+export const saveNetWorthBalance = wrap(mssqlProvider.saveNetWorthBalance);
+export const deleteNetWorthBalance = wrap(mssqlProvider.deleteNetWorthBalance);
 
 export const getReminders = wrap(mssqlProvider.getReminders);

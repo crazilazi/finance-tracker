@@ -6,6 +6,7 @@ import { demoAmount, demoFactor } from '../privacy';
 import { hideRows, hideSummary, demoSummaryConfig, shapeCategoriesForPrivacy } from './privacyTransforms';
 import { loanSnapshot, currentMonth as currentMonthStr, addMonths } from '../../utils/loanMath';
 import { monthsEndingAt } from '../../utils/budgetHistory.mjs';
+import { loanBalanceAt, isValidGroup } from '../../utils/netWorth.mjs';
 import { projectedCompletion, monthlyNeeded } from '../../utils/goalMath';
 import { detectYearlyItems, nextDueDate, daysUntil } from '../../utils/cadence';
 import { parseFyFilter } from '../../utils/period.mjs';
@@ -1495,10 +1496,11 @@ export async function getBackupData(config, userId) {
   const [tables] = await byUser(`
     SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
            OBJECT_ID('LoanRateChanges', 'U') AS rateChanges, OBJECT_ID('CategoryBudgets', 'U') AS budgets,
+           CASE WHEN OBJECT_ID('NetWorthAccounts', 'U') IS NOT NULL AND OBJECT_ID('NetWorthBalances', 'U') IS NOT NULL THEN 1 END AS netWorth,
            (SELECT username FROM Users WHERE id = @userId) AS username
   `);
 
-  const [categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings, budgetSteps] = await Promise.all([
+  const [categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings, budgetSteps, netWorthAccounts, netWorthBalances] = await Promise.all([
     byUser(`
       SELECT c.id, c.name, t.name AS type, c.icon, c.color, c.is_recurring, c.archived,
              c.default_amount, c.budget_amount, c.cadence, c.card_statement_day, c.card_due_day
@@ -1541,9 +1543,18 @@ export async function getBackupData(config, userId) {
           FROM CategoryBudgets b JOIN Categories c ON c.id = b.category_id
           WHERE c.user_id = @userId ORDER BY b.month, b.id`)
       : undefined,
+    tables.netWorth
+      ? byUser('SELECT id, name, kind, group_key, created_at FROM NetWorthAccounts WHERE user_id = @userId ORDER BY created_at, id')
+      : [],
+    tables.netWorth
+      ? byUser(`
+          SELECT b.id, b.account_id, b.month, b.amount, b.created_at
+          FROM NetWorthBalances b JOIN NetWorthAccounts a ON a.id = b.account_id
+          WHERE a.user_id = @userId ORDER BY b.month, b.id`)
+      : [],
   ]);
 
-  return { username: tables.username, categories, budgetSteps, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings };
+  return { username: tables.username, categories, budgetSteps, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, netWorthAccounts, netWorthBalances, settings };
 }
 
 // ---- Savings goals ---------------------------------------------------------
@@ -2033,6 +2044,194 @@ export async function deleteRateChange(config, loanId, rateChangeId, userId) {
     WHERE c.id = @id AND c.loan_id = @loanId AND l.user_id = @userId
   `);
   if ((res.rowsAffected[0] || 0) === 0) throw httpError(404, 'Rate change not found');
+  return { deleted: true };
+}
+
+// ---- Net worth ---------------------------------------------------------------
+
+// Accounts and their monthly balances live in NetWorthAccounts and
+// NetWorthBalances (migration 012). Until it has run, the tab is told the
+// feature is not available and nothing can be added.
+let netWorthTablesSeen = false;
+async function hasNetWorthTables(pool) {
+  if (netWorthTablesSeen) return true;
+  const res = await pool.request().query(`SELECT OBJECT_ID('NetWorthAccounts', 'U') AS accounts, OBJECT_ID('NetWorthBalances', 'U') AS balances`);
+  netWorthTablesSeen = !!res.recordset[0]?.accounts && !!res.recordset[0]?.balances;
+  return netWorthTablesSeen;
+}
+const NET_WORTH_MISSING = 'Net worth needs a database update that has not been applied yet (migration 012). Run node scripts/migrate-to-sql.js.';
+
+/**
+ * Accounts with every balance recorded up to now, and what each loan from the
+ * Loans tab owed in each of the last `monthCount` months:
+ *   { available, currentMonth, months, accounts: [{ id, name, kind, group, balances }], loans: [{ id, name, balances }] }
+ * hidden: every amount is null. demo: amounts are scaled per account, loans as
+ * the Loans tab scales them.
+ */
+export async function getNetWorth(config, userId, monthCount = 12, privacy = REAL) {
+  const pool = await getPool(config);
+  const now = currentMonthStr();
+  const months = monthsEndingAt(now, monthCount);
+  if (!(await hasNetWorthTables(pool))) return { available: false, currentMonth: now, months, accounts: [], loans: [] };
+
+  const byUser = () => {
+    const r = pool.request();
+    r.input('userId', mssql.UniqueIdentifier, userId);
+    r.input('now', mssql.VarChar(7), now);
+    return r;
+  };
+  const [accountsRes, balancesRes, loans] = await Promise.all([
+    byUser().query('SELECT id, name, kind, group_key FROM NetWorthAccounts WHERE user_id = @userId ORDER BY name'),
+    byUser().query(`
+      SELECT b.id, b.account_id, b.month, b.amount
+      FROM NetWorthBalances b JOIN NetWorthAccounts a ON a.id = b.account_id
+      WHERE a.user_id = @userId AND b.month <= @now
+      ORDER BY b.month`),
+    getLoans(config, userId, privacy),
+  ]);
+
+  const hidden = privacy.mode === 'hidden';
+  const byAccount = new Map();
+  for (const b of balancesRes.recordset) {
+    const key = String(b.account_id).toLowerCase();
+    if (!byAccount.has(key)) byAccount.set(key, []);
+    let amount = num(b.amount);
+    if (hidden) amount = null;
+    else if (privacy.mode === 'demo') amount = Math.round(amount * demoFactor(privacy.demoKey, `networth:${key}`) / 100) * 100;
+    byAccount.get(key).push({ id: b.id, month: b.month, amount });
+  }
+
+  return {
+    available: true,
+    currentMonth: now,
+    months,
+    accounts: accountsRes.recordset.map(a => ({
+      id: a.id, name: a.name, kind: a.kind, group: a.group_key,
+      balances: byAccount.get(String(a.id).toLowerCase()) || [],
+    })),
+    loans: loans.map(loan => ({
+      id: loan.id,
+      name: loan.name,
+      balances: Object.fromEntries(months.map(m => [m, hidden ? null : loanBalanceAt(loan.schedule, m)])),
+    })),
+  };
+}
+
+async function ownNetWorthAccount(executor, accountId, userId) {
+  const req = new mssql.Request(executor);
+  req.input('id', mssql.UniqueIdentifier, accountId);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  return (await req.query('SELECT id, name, kind, group_key FROM NetWorthAccounts WHERE id = @id AND user_id = @userId')).recordset[0] || null;
+}
+
+/** 409 when the user already has an account of that kind with the same name (case and accents ignored). */
+async function assertNetWorthNameFree(executor, userId, kind, name, exceptId = null) {
+  const req = new mssql.Request(executor);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('kind', mssql.VarChar(10), kind);
+  req.input('name', mssql.NVarChar(100), name);
+  req.input('exceptId', mssql.UniqueIdentifier, exceptId);
+  const clash = await req.query(`
+    SELECT TOP 1 id FROM NetWorthAccounts
+    WHERE user_id = @userId AND kind = @kind AND (@exceptId IS NULL OR id <> @exceptId)
+      AND name COLLATE Latin1_General_CI_AI = @name COLLATE Latin1_General_CI_AI
+  `);
+  if (clash.recordset.length > 0) throw httpError(409, `You already have ${kind === 'asset' ? 'an asset' : 'a liability'} named "${name}".`);
+}
+
+export async function createNetWorthAccount(config, input, userId) {
+  const pool = await getPool(config);
+  if (!(await hasNetWorthTables(pool))) throw httpError(409, NET_WORTH_MISSING);
+  return withTransaction(pool, async (tx) => {
+    await assertNetWorthNameFree(tx, userId, input.kind, input.name);
+    const id = crypto.randomUUID();
+    const req = new mssql.Request(tx);
+    req.input('id', mssql.UniqueIdentifier, id);
+    req.input('userId', mssql.UniqueIdentifier, userId);
+    req.input('name', mssql.NVarChar(100), input.name);
+    req.input('kind', mssql.VarChar(10), input.kind);
+    req.input('groupKey', mssql.VarChar(20), input.group);
+    await req.query('INSERT INTO NetWorthAccounts (id, user_id, name, kind, group_key) VALUES (@id, @userId, @name, @kind, @groupKey)');
+    return { id };
+  });
+}
+
+/** Renames an account or moves it to another group of its kind. The kind does not change. */
+export async function updateNetWorthAccount(config, id, patch, userId) {
+  const pool = await getPool(config);
+  if (!(await hasNetWorthTables(pool))) throw httpError(404, 'Account not found');
+  return withTransaction(pool, async (tx) => {
+    const account = await ownNetWorthAccount(tx, id, userId);
+    if (!account) throw httpError(404, 'Account not found');
+    if (patch.group !== undefined && !isValidGroup(account.kind, patch.group)) throw httpError(400, `group is not one of the ${account.kind} groups`);
+    if (patch.name !== undefined) await assertNetWorthNameFree(tx, userId, account.kind, patch.name, id);
+
+    const req = new mssql.Request(tx);
+    req.input('id', mssql.UniqueIdentifier, id);
+    req.input('name', mssql.NVarChar(100), patch.name ?? account.name);
+    req.input('groupKey', mssql.VarChar(20), patch.group ?? account.group_key);
+    await req.query('UPDATE NetWorthAccounts SET name = @name, group_key = @groupKey WHERE id = @id');
+    return { updated: true };
+  });
+}
+
+/** Deletes an account with all its balances, so it leaves the history too. */
+export async function deleteNetWorthAccount(config, id, userId) {
+  const pool = await getPool(config);
+  if (!(await hasNetWorthTables(pool))) throw httpError(404, 'Account not found');
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, id);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('DELETE FROM NetWorthAccounts WHERE id = @id AND user_id = @userId');
+  if ((res.rowsAffected[0] || 0) === 0) throw httpError(404, 'Account not found');
+  return { deleted: true };
+}
+
+/**
+ * Records what the account was worth in `month`; a balance already recorded
+ * for that month is replaced. Not for a month that has not started.
+ */
+export async function saveNetWorthBalance(config, accountId, { month, amount }, userId) {
+  const pool = await getPool(config);
+  if (!(await hasNetWorthTables(pool))) throw httpError(409, NET_WORTH_MISSING);
+  if (month > currentMonthStr()) throw httpError(400, 'A balance cannot be recorded for a month that has not started.');
+  return withTransaction(pool, async (tx) => {
+    if (!(await ownNetWorthAccount(tx, accountId, userId))) throw httpError(404, 'Account not found');
+    const req = new mssql.Request(tx);
+    req.input('accountId', mssql.UniqueIdentifier, accountId);
+    req.input('month', mssql.VarChar(7), month);
+    req.input('amount', mssql.Decimal(18, 2), amount);
+    const res = await req.query(`
+      -- UPDLOCK + HOLDLOCK: two saves for the same account and month serialise here
+      DECLARE @id UNIQUEIDENTIFIER = (
+        SELECT id FROM NetWorthBalances WITH (UPDLOCK, HOLDLOCK) WHERE account_id = @accountId AND month = @month
+      );
+      IF @id IS NOT NULL
+      BEGIN
+        UPDATE NetWorthBalances SET amount = @amount WHERE id = @id;
+      END
+      ELSE
+      BEGIN
+        SET @id = NEWID();
+        INSERT INTO NetWorthBalances (id, account_id, month, amount) VALUES (@id, @accountId, @month, @amount);
+      END
+      SELECT @id AS id;
+    `);
+    return { id: res.recordset[0].id };
+  });
+}
+
+export async function deleteNetWorthBalance(config, balanceId, userId) {
+  const pool = await getPool(config);
+  if (!(await hasNetWorthTables(pool))) throw httpError(404, 'Balance not found');
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, balanceId);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query(`
+    DELETE b FROM NetWorthBalances b JOIN NetWorthAccounts a ON a.id = b.account_id
+    WHERE b.id = @id AND a.user_id = @userId
+  `);
+  if ((res.rowsAffected[0] || 0) === 0) throw httpError(404, 'Balance not found');
   return { deleted: true };
 }
 
