@@ -28,10 +28,12 @@ import { readLaunchAction, withoutLaunchAction } from './utils/launchAction.mjs'
 import CopyMonthModal from './features/expenses/components/CopyMonthModal';
 import MissingScannerModal from './features/expenses/components/MissingScannerModal';
 import Login from './components/Login';
+import ConnectionProblem from './components/ConnectionProblem';
+import { SLOW_REQUESTS_EVENT } from './lib/apiClient';
 import { DARK, LIGHT } from './components/ThemeProvider';
 import {
   setCurrentPage, setPaletteOpen, togglePalette, setTheme, setUnlockPromptOpen,
-  setLastError, setLastNotice, tableRequestParams, selectCan,
+  setLastError, setLastNotice, setLoading, tableRequestParams, selectCan,
 } from './features/expenses/expensesSlice';
 
 const PAGES = [
@@ -128,6 +130,24 @@ export default function App() {
   useEffect(() => {
     if (lastNotice?.text) { message.success(lastNotice.text); dispatch(setLastNotice(null)); }
   }, [lastNotice, message, dispatch]);
+
+  // Say so while a request is taking long. After the app has been idle its
+  // database is asleep and the first requests wait a minute or two for it.
+  useEffect(() => {
+    const key = 'slow-requests';
+    const onSlow = (e) => {
+      if (e.detail > 0) {
+        message.open({
+          key, type: 'loading', duration: 0,
+          content: 'Still waiting for the server. If the app has not been used for a while, its database takes a minute or two to wake up.',
+        });
+      } else {
+        message.destroy(key);
+      }
+    };
+    window.addEventListener(SLOW_REQUESTS_EVENT, onSlow);
+    return () => { window.removeEventListener(SLOW_REQUESTS_EVENT, onSlow); message.destroy(key); };
+  }, [message]);
 
   // ── Unlock lifecycle: auto re-lock at expiry, extend while the user is active ──
   useEffect(() => {
@@ -288,6 +308,9 @@ export default function App() {
   }
 
   if (!user.authenticated) {
+    if (user.unreachable) {
+      return <ConnectionProblem onRetry={() => { dispatch(setLoading(true)); dispatch({ type: 'expenses/checkAuthSession' }); }} />;
+    }
     return <Login />;
   }
 

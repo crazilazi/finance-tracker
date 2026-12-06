@@ -1,37 +1,27 @@
 import * as mssqlProvider from './mssqlProvider';
+import { isConnectFailure, retryDelayMs } from '../../utils/dbRetry.mjs';
 
-// SQL Server / Azure SQL error numbers worth retrying: deadlock victim, database
-// unavailable or reconfiguring (including serverless resume), throttling, and
-// transport failures. Everything else (bad object names, constraint violations,
-// validation) is final, so it fails at once instead of after a 3 s backoff.
-const TRANSIENT_SQL_ERRORS = new Set([
-  64, 233, 1205, 4060, 4221, 10053, 10054, 10060, 10928, 10929,
-  40143, 40197, 40501, 40540, 40613, 42108, 42109, 49918, 49919, 49920,
-]);
-const TRANSIENT_CODES = new Set(['ESOCKET', 'ECONNCLOSED', 'ECONNRESET', 'ENOTOPEN', 'ETIMEOUT']);
-
-export function isTransientDbError(error) {
-  if (!error || error.status) return false;
-  if (error.name === 'ConnectionError') return true;
-  if (TRANSIENT_CODES.has(error.code)) return true;
-  const number = error.number ?? error.originalError?.info?.number;
-  return TRANSIENT_SQL_ERRORS.has(number);
-}
-
-async function withRetry(operation, retries = 3, delayMs = 1000) {
-  for (let attempt = 1; attempt <= retries; attempt++) {
+/**
+ * Runs a database operation, trying again when the failure is one that can pass
+ * (see utils/dbRetry.mjs). A paused serverless database takes about a minute to
+ * wake, so failures to connect are retried for much longer than failed queries.
+ */
+async function withRetry(operation) {
+  const startedAt = Date.now();
+  for (let attempt = 1; ; attempt++) {
     try {
       return await operation();
     } catch (error) {
       // Business-rule errors (404/409 etc.) and non-transient SQL errors are final.
-      if (!isTransientDbError(error)) throw error;
-      if (attempt === retries) {
-        console.error(`SQL Server operation failed after ${retries} attempts:`, error.message);
+      const elapsedMs = Date.now() - startedAt;
+      const delayMs = retryDelayMs(error, attempt, elapsedMs);
+      if (delayMs === null) {
+        if (attempt > 1) console.error(`SQL Server operation failed after ${attempt} attempts over ${Math.round(elapsedMs / 1000)}s:`, error.message);
         throw error;
       }
-      console.warn(`SQL Server operation failed (attempt ${attempt}/${retries}). Retrying in ${delayMs}ms...`, error.message);
+      const waking = isConnectFailure(error) ? ' (no connection yet: the database may be waking up)' : '';
+      console.warn(`SQL Server operation failed (attempt ${attempt}, ${Math.round(elapsedMs / 1000)}s in)${waking}. Retrying in ${delayMs}ms...`, error.message);
       await new Promise(res => setTimeout(res, delayMs));
-      delayMs *= 2;
     }
   }
 }

@@ -6,7 +6,9 @@ import { authenticate, clearSessionCookie } from '../../../lib/session';
  * Session probe. Also returns the user's settings and the privacy mode this
  * request would be served in, so the first render is already locked correctly.
  * A cookie that is no longer valid (logged out, signed out elsewhere, account
- * not allowed) is cleared and reported as signed out.
+ * not allowed) is cleared and reported as signed out. When the session could
+ * not be checked at all (the database did not answer) the reply is 503, not
+ * "signed out": the app then offers to try again instead of the sign-in page.
  */
 export default async function handler(req, res) {
   let result;
@@ -14,7 +16,7 @@ export default async function handler(req, res) {
     result = await authenticate(req);
   } catch (err) {
     console.error('[GET /api/auth/me] session check failed:', err.message);
-    res.status(200).json({ authenticated: false });
+    res.status(503).json({ error: 'Your sign-in could not be checked. Try again in a moment.' });
     return;
   }
   if (result.error) {

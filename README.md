@@ -44,7 +44,7 @@ A state-of-the-art, highly intuitive user-scoped financial analytics platform bu
 ### 🗄️ 7. Relational SQL Server Backend
 - **Schema**: `Users`, `Types`, `Categories` (per user), `Expenses`, and an `Expenses_Audit` table populated by a trigger on every insert, update, and delete. Schema lives in `scripts/migrate.sql` and migrates the legacy flat `Expenses` table automatically.
 - **Connection Pooling Optimization**: The `DATABASE_URL` connection string is parsed and opened with an explicit pool (`min: 1`, `max: 10`, 30 s idle timeout), so one connection stays warm and cold-start delays are eliminated.
-- **Exponential Backoff**: Network interruptions trigger an exponential backoff retry mechanism (1s, 2s, 4s). Writes run inside transactions so category and type lookups roll back together with the expense rows.
+- **Retries**: A transient database fault (deadlock, throttling, a dropped connection) is retried three times (after 1s and 2s). When no connection can be had at all, as while a paused Azure SQL serverless database wakes up, the request keeps trying for up to 2.5 minutes (after 5s, 10s, then every 20s) instead of failing; the app shows a "still waiting" notice meanwhile, and a try-again screen rather than the sign-in page if the session check cannot be answered. Writes run inside transactions so category and type lookups roll back together with the expense rows.
 - **Notes**: Every expense can carry a free-text note (bank statement narration is stored here when reconciling), which is searchable from the data table.
 
 ### ⚡ 8. High-Performance Architecture (v16 Upgrade)

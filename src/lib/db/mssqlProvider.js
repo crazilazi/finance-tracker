@@ -18,6 +18,19 @@ const POOL_OPTIONS = {
   min: 1, // Keep a minimum of 1 connection alive to prevent cold starts
   idleTimeoutMillis: 30000,
 };
+const DEFAULT_CONNECT_TIMEOUT_MS = 15000; // the driver's own default
+
+/**
+ * The pool waits 30 s for a connection by default. With a 30 s connect timeout
+ * (the usual Azure connection string) the pool gave up a moment before the
+ * driver did, and failed with "operation timed out for an unknown reason"
+ * instead of the driver's error. Letting the pool wait a little longer than the
+ * driver means the driver's error is the one that surfaces.
+ */
+function poolOptions(connectTimeoutMs) {
+  const connectMs = Number(connectTimeoutMs) > 0 ? Number(connectTimeoutMs) : DEFAULT_CONNECT_TIMEOUT_MS;
+  return { ...POOL_OPTIONS, acquireTimeoutMillis: connectMs + 5000, createTimeoutMillis: connectMs + 5000 };
+}
 
 async function initPool(config) {
   let pool;
@@ -25,7 +38,7 @@ async function initPool(config) {
     // Parse the ADO-style string ourselves so the pool options are applied;
     // mssql.connect(string) would otherwise fall back to the driver defaults.
     const parsed = mssql.ConnectionPool.parseConnectionString(config.connectionString);
-    pool = await mssql.connect({ ...parsed, pool: { ...(parsed.pool || {}), ...POOL_OPTIONS } });
+    pool = await mssql.connect({ ...parsed, pool: { ...(parsed.pool || {}), ...poolOptions(parsed.connectionTimeout) } });
   } else {
     let srv = config.server || 'localhost';
     let port = 1433;
@@ -52,7 +65,7 @@ async function initPool(config) {
         encrypt: srv.includes('database.windows.net'),
         trustServerCertificate: String(config.trustServerCertificate) === 'true',
       },
-      pool: POOL_OPTIONS,
+      pool: poolOptions(),
     };
 
     pool = await mssql.connect(sqlConfig);
