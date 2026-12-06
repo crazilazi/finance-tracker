@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Card, Progress, Button } from 'antd';
-import { setCurrentPage, setUnlockPromptOpen, selectCan } from '../../expenses/expensesSlice';
+import { setUnlockPromptOpen, selectCan } from '../../expenses/expensesSlice';
 import BudgetHistoryModal from '../../categories/components/BudgetHistoryModal';
 
 /** Spent vs budget for the current month, per category with a budget. */
@@ -11,6 +11,8 @@ export default function BudgetsCard() {
   const hideAmounts = useSelector(s => s.expenses.hideAmounts);
   const can = useSelector(selectCan);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Budgets are added and changed in the history view, which needs an unlocked tab
+  const openHistory = () => (can.edit ? setHistoryOpen(true) : dispatch(setUnlockPromptOpen(true)));
   const fmt = (n) => (hideAmounts || n === null || n === undefined) ? '₹•••••' : '₹' + Math.round(n).toLocaleString('en-IN');
 
   const totalBudget = budgets.reduce((s, b) => s + (b.budget || 0), 0);
@@ -24,7 +26,7 @@ export default function BudgetsCard() {
         <Button
           size="small" type="link"
           title={can.edit ? 'Spent against budget, month by month' : 'Unlock to see budget history'}
-          onClick={() => (can.edit ? setHistoryOpen(true) : dispatch(setUnlockPromptOpen(true)))}
+          onClick={openHistory}
         >
           History
         </Button>
@@ -34,7 +36,7 @@ export default function BudgetsCard() {
       {budgets.length === 0 ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <span className="text-sm text-gray-400">No budgets yet. Set a monthly budget on any category to track it here and get alerts at 80% and 100%.</span>
-          <Button size="small" onClick={() => dispatch(setCurrentPage('categories'))}>Set budgets</Button>
+          <Button size="small" onClick={openHistory}>Set budgets</Button>
         </div>
       ) : (
         <div className="flex flex-col gap-3">

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { budgetForMonth, monthsEndingAt, cellStatus, buildBudgetRows, budgetTotals, rowSummary } from '../src/utils/budgetHistory.mjs';
+import { budgetForMonth, monthsEndingAt, cellStatus, buildBudgetRows, budgetTotals, rowSummary, categoriesWithoutBudget } from '../src/utils/budgetHistory.mjs';
 
 const STEPS = [
   { id: 'b', month: '2026-08', amount: 12000 },
@@ -86,4 +86,19 @@ test('summary line', () => {
   assert.equal(rowSummary({ fullMonths: 1, overMonths: 1 }), 'Over in 1 of 1 month');
   assert.equal(rowSummary({ fullMonths: 5, overMonths: 0 }), 'Within budget in all 5 months');
   assert.equal(rowSummary({ fullMonths: 1, overMonths: 0 }), 'Within budget in the 1 finished month');
+});
+
+test('categories offered for a first budget: not archived, not already a row', () => {
+  const rows = buildBudgetRows(CATEGORIES, MONTHS, '2026-12'); // Fuel and Groceries
+  const all = [
+    { id: 'G', name: 'Groceries', type: 'Expense' },              // a row already (ids compare without case)
+    { id: 'f', name: 'Fuel', type: 'Expense' },
+    { id: 'n', name: 'Never budgeted in range', type: 'Expense' }, // had steps once, none in these months
+    { id: 'z', name: 'Zoo', type: 'Expense' },
+    { id: 'a', name: 'Amex', type: 'Expense' },
+    { id: 'o', name: 'Old', type: 'Expense', archived: true },
+  ];
+  assert.deepEqual(categoriesWithoutBudget(all, rows).map(c => c.name), ['Amex', 'Never budgeted in range', 'Zoo']);
+  assert.deepEqual(categoriesWithoutBudget(all, []).map(c => c.name), ['Amex', 'Fuel', 'Groceries', 'Never budgeted in range', 'Zoo']);
+  assert.deepEqual(categoriesWithoutBudget(undefined, undefined), []);
 });
