@@ -9,7 +9,7 @@
  *
  * What a restore does, in one transaction:
  *   1. With --replace: deletes the account's categories, entries, goals, loans,
- *      prepayments, import rules and archived rows. Without it the script
+ *      prepayments, rate changes, import rules and archived rows. Without it the script
  *      refuses to touch an account that already has any of these.
  *   2. Inserts every row from the file with its original id, so links between
  *      rows (an entry's category, a goal's category, a rule's category) hold.
@@ -37,7 +37,7 @@ import { validateBackup, countBackup } from '../src/utils/backupFormat.mjs';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const COUNT_KEYS = ['categories', 'expenses', 'expenseTotal', 'goals', 'loans', 'prepayments', 'importRules', 'archivedExpenses'];
+const COUNT_KEYS = ['categories', 'expenses', 'expenseTotal', 'goals', 'loans', 'prepayments', 'rateChanges', 'importRules', 'archivedExpenses'];
 
 const inr = (n) => '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 // SQL Server reads "2026-11-05T10:00:00.000" as that instant; the trailing Z is dropped
@@ -57,7 +57,8 @@ function fail(message) {
 /** What the account holds now, in the same shape as countBackup(). */
 export async function accountCounts(request, userId) {
   const tables = (await request().query(`
-    SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive
+    SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
+           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges
   `)).recordset[0];
   const req = request();
   req.input('userId', mssql.UniqueIdentifier, userId);
@@ -69,6 +70,7 @@ export async function accountCounts(request, userId) {
       (SELECT COUNT(*) FROM SavingsGoals WHERE user_id = @userId) AS goals,
       (SELECT COUNT(*) FROM Loans WHERE user_id = @userId) AS loans,
       (SELECT COUNT(*) FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id WHERE l.user_id = @userId) AS prepayments,
+      ${tables.rateChanges ? '(SELECT COUNT(*) FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id WHERE l.user_id = @userId)' : '0'} AS rateChanges,
       ${tables.importRules ? '(SELECT COUNT(*) FROM ImportRules WHERE user_id = @userId)' : '0'} AS importRules,
       ${tables.archive ? '(SELECT COUNT(*) FROM Expenses_Archive WHERE user_id = @userId)' : '0'} AS archivedExpenses
   `)).recordset[0];
@@ -103,6 +105,10 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
     throw new Error('The backup has import rules but this database has no ImportRules table. Run node scripts/migrate-to-sql.js first.');
   }
 
+  if (expected.rateChanges > 0 && !tables.rateChanges) {
+    throw new Error('The backup has loan rate changes but this database has no LoanRateChanges table. Run node scripts/migrate-to-sql.js first.');
+  }
+
   const typeNames = new Set((await request().query('SELECT name FROM Types')).recordset.map(r => r.name));
   const usedTypes = new Set([...doc.categories, ...doc.expenses, ...(doc.archivedExpenses || [])].map(r => r.type));
   const missingTypes = [...usedTypes].filter(name => !typeNames.has(name));
@@ -121,6 +127,7 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
       ${tables.importRules ? 'DELETE FROM ImportRules WHERE user_id = @userId;' : ''}
       ${tables.archive ? 'DELETE FROM Expenses_Archive WHERE user_id = @userId;' : ''}
       DELETE p FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id WHERE l.user_id = @userId;
+      ${tables.rateChanges ? 'DELETE c FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id WHERE l.user_id = @userId;' : ''}
       DELETE FROM Loans WHERE user_id = @userId;
       DELETE FROM SavingsGoals WHERE user_id = @userId;
       DELETE FROM Expenses WHERE user_id = @userId;
@@ -166,7 +173,7 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
       id UNIQUEIDENTIFIER, name NVARCHAR(100), category_id UNIQUEIDENTIFIER, principal DECIMAL(18,2),
       annual_rate DECIMAL(6,3), tenure_months INT, start_month VARCHAR(7), emi_amount DECIMAL(18,2), created_at DATETIME2
     ) j;
-  `, doc.loans.map(({ prepayments, ...l }) => ({ ...l, created_at: sqlDate(l.created_at) })));
+  `, doc.loans.map(({ prepayments, rateChanges, ...l }) => ({ ...l, created_at: sqlDate(l.created_at) })));
 
   await run(`
     INSERT INTO LoanPrepayments (id, loan_id, month, amount, mode, created_at)
@@ -175,6 +182,16 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
       id UNIQUEIDENTIFIER, loan_id UNIQUEIDENTIFIER, month VARCHAR(7), amount DECIMAL(18,2), mode VARCHAR(10), created_at DATETIME2
     ) j;
   `, doc.loans.flatMap(l => l.prepayments.map(p => ({ ...p, loan_id: l.id, created_at: sqlDate(p.created_at) }))));
+
+  if (expected.rateChanges > 0) {
+    await run(`
+      INSERT INTO LoanRateChanges (id, loan_id, month, annual_rate, mode, created_at)
+      SELECT j.id, j.loan_id, j.month, j.annual_rate, j.mode, ISNULL(j.created_at, SYSUTCDATETIME())
+      FROM OPENJSON(@rows) WITH (
+        id UNIQUEIDENTIFIER, loan_id UNIQUEIDENTIFIER, month VARCHAR(7), annual_rate DECIMAL(6,3), mode VARCHAR(10), created_at DATETIME2
+      ) j;
+    `, doc.loans.flatMap(l => (l.rateChanges || []).map(c => ({ ...c, loan_id: l.id, created_at: sqlDate(c.created_at) }))));
+  }
 
   if (expected.importRules > 0) {
     await run(`
@@ -256,6 +273,7 @@ function printCounts(title, counts) {
     goals: counts.goals,
     loans: counts.loans,
     prepayments: counts.prepayments,
+    'loan rate changes': counts.rateChanges,
     'import rules': counts.importRules,
     'archived entries': counts.archivedExpenses,
   });

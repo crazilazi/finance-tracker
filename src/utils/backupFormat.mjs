@@ -1,9 +1,9 @@
 // ── Backup file format ──
 //
 // One JSON document holding everything a user has entered: categories (with
-// budgets and card days), expenses, savings goals, loans and their
-// prepayments, statement import rules, rows moved to Expenses_Archive, and
-// settings. Written by GET /api/backup, read by scripts/restore-backup.js.
+// budgets and card days), expenses, savings goals, loans with their
+// prepayments and rate changes, statement import rules, rows moved to
+// Expenses_Archive, and settings. Written by GET /api/backup, read by scripts/restore-backup.js.
 //
 // This file is .mjs and imports nothing so that the API route, the restore
 // script and the tests can all load it as it is.
@@ -35,8 +35,12 @@ export function settingsForBackup(settings) {
 /**
  * Builds the backup document from database rows.
  * `parts`: { username, categories, expenses, goals, loans, prepayments,
- * importRules, archivedExpenses, settings }, each a list of plain rows as the
- * provider reads them (prepayments carry loan_id and are nested under their loan here).
+ * rateChanges, importRules, archivedExpenses, settings }, each a list of plain
+ * rows as the provider reads them (prepayments and rate changes carry loan_id
+ * and are nested under their loan here).
+ *
+ * `rateChanges` on a loan was added after the first backups were made. It is
+ * optional when reading, so those files still restore; the version stays 1.
  */
 export function buildBackup(parts, now = new Date()) {
   const prepaymentsByLoan = new Map();
@@ -44,6 +48,12 @@ export function buildBackup(parts, now = new Date()) {
     const key = lower(p.loan_id);
     if (!prepaymentsByLoan.has(key)) prepaymentsByLoan.set(key, []);
     prepaymentsByLoan.get(key).push({ id: p.id, month: p.month, amount: num(p.amount), mode: p.mode, created_at: iso(p.created_at) });
+  }
+  const rateChangesByLoan = new Map();
+  for (const c of parts.rateChanges || []) {
+    const key = lower(c.loan_id);
+    if (!rateChangesByLoan.has(key)) rateChangesByLoan.set(key, []);
+    rateChangesByLoan.get(key).push({ id: c.id, month: c.month, annual_rate: num(c.annual_rate), mode: c.mode, created_at: iso(c.created_at) });
   }
   const expenseRow = (e) => ({
     id: e.id, month: e.month, category_id: e.category_id, type: e.type,
@@ -76,6 +86,7 @@ export function buildBackup(parts, now = new Date()) {
       principal: num(l.principal), annual_rate: num(l.annual_rate), tenure_months: l.tenure_months,
       start_month: l.start_month, emi_amount: num(l.emi_amount), created_at: iso(l.created_at),
       prepayments: prepaymentsByLoan.get(lower(l.id)) || [],
+      rateChanges: rateChangesByLoan.get(lower(l.id)) || [],
     })),
     importRules: (parts.importRules || []).map(r => ({ id: r.id, pattern: r.pattern, category_id: r.category_id, created_at: iso(r.created_at) })),
     archivedExpenses: (parts.archivedExpenses || []).map(e => ({ ...expenseRow(e), archived_at: iso(e.archived_at) })),
@@ -96,6 +107,7 @@ export function countBackup(doc) {
     goals: list('goals').length,
     loans: list('loans').length,
     prepayments: list('loans').reduce((n, l) => n + (Array.isArray(l.prepayments) ? l.prepayments.length : 0), 0),
+    rateChanges: list('loans').reduce((n, l) => n + (Array.isArray(l.rateChanges) ? l.rateChanges.length : 0), 0),
     importRules: list('importRules').length,
     archivedExpenses: list('archivedExpenses').length,
   };
@@ -111,7 +123,7 @@ export function backupFileName(exportedAt) {
  * Checks a parsed backup before anything is written: the format, every id and
  * month, that references point at rows in the file, and the uniqueness rules
  * the database enforces (one category per name and type, one expense per month
- * and category, one rule per pattern). Returns { errors, counts }; errors is
+ * and category, one rule per pattern, one rate change per loan and month). Returns { errors, counts }; errors is
  * empty when the file can be restored. At most 20 errors are listed.
  */
 export function validateBackup(doc) {
@@ -194,6 +206,19 @@ export function validateBackup(doc) {
       if (!MONTH_RE.test(String(p?.month))) fail(`${at}: month is not YYYY-MM.`);
       if (!amountOk(p?.amount)) fail(`${at}: amount is not a number.`);
       if (p?.mode !== 'tenure' && p?.mode !== 'emi') fail(`${at}: mode is not "tenure" or "emi".`);
+    });
+    // Missing in backups made before rate changes existed
+    if (l.rateChanges === undefined) return;
+    if (!Array.isArray(l.rateChanges)) { fail(`${where}: rateChanges is not a list.`); return; }
+    const rateMonths = new Set();
+    l.rateChanges.forEach((c, j) => {
+      const at = `${where}.rateChanges[${j}]`;
+      takeId(c?.id, at);
+      if (!MONTH_RE.test(String(c?.month))) fail(`${at}: month is not YYYY-MM.`);
+      if (rateMonths.has(c?.month)) fail(`${at}: a second rate change for ${c?.month}.`);
+      rateMonths.add(c?.month);
+      if (!amountOk(c?.annual_rate)) fail(`${at}: annual_rate is not a number.`);
+      if (c?.mode !== 'tenure' && c?.mode !== 'emi') fail(`${at}: mode is not "tenure" or "emi".`);
     });
   });
 
