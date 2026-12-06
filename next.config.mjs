@@ -7,11 +7,14 @@ import withPWAInit from "@ducanh2912/next-pwa";
  * only. connect-src lists Google Fonts because the service worker fetches
  * them for its font cache.
  *
- * CSP_ENFORCE: ships as report-only so a missed source shows up as a logged
- * violation (see /api/csp-report) instead of breaking the app. Switch it to
- * true once a week of normal use has logged no violations.
+ * CSP_ENFORCE: true sends the policy as Content-Security-Policy, so the
+ * browser blocks what it does not allow. It first ran report-only; it was
+ * switched on once the production log held no violation ("[csp]") lines.
+ * Violations are still reported to /api/csp-report and logged there. If
+ * something legitimate turns out to be blocked, set this to false to go back
+ * to reporting without blocking, then add the source to the policy.
  */
-const CSP_ENFORCE = false;
+const CSP_ENFORCE = true;
 
 const csp = [
   "default-src 'self'",
