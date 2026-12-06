@@ -9,8 +9,8 @@
  *
  * What a restore does, in one transaction:
  *   1. With --replace: deletes the account's categories (with their budget
- *      history), entries, goals, loans, prepayments, rate changes, import rules
- *      and archived rows. Without it the script
+ *      history), entries, goals, loans, prepayments, rate changes, import rules,
+ *      archived rows and Net Worth accounts (with their balances). Without it the script
  *      refuses to touch an account that already has any of these.
  *   2. Inserts every row from the file with its original id, so links between
  *      rows (an entry's category, a goal's category, a rule's category) hold.
@@ -38,7 +38,7 @@ import { validateBackup, countBackup, budgetStepsToRestore } from '../src/utils/
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const COUNT_KEYS = ['categories', 'budgetSteps', 'expenses', 'expenseTotal', 'goals', 'loans', 'prepayments', 'rateChanges', 'importRules', 'archivedExpenses'];
+const COUNT_KEYS = ['categories', 'budgetSteps', 'expenses', 'expenseTotal', 'goals', 'loans', 'prepayments', 'rateChanges', 'importRules', 'archivedExpenses', 'netWorthAccounts', 'netWorthBalances'];
 
 const inr = (n) => '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 // SQL Server reads "2026-11-05T10:00:00.000" as that instant; the trailing Z is dropped
@@ -59,7 +59,8 @@ function fail(message) {
 export async function accountCounts(request, userId) {
   const tables = (await request().query(`
     SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
-           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges, OBJECT_ID('CategoryBudgets', 'U') AS budgets
+           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges, OBJECT_ID('CategoryBudgets', 'U') AS budgets,
+           CASE WHEN OBJECT_ID('NetWorthAccounts', 'U') IS NOT NULL AND OBJECT_ID('NetWorthBalances', 'U') IS NOT NULL THEN 1 END AS netWorth
   `)).recordset[0];
   const req = request();
   req.input('userId', mssql.UniqueIdentifier, userId);
@@ -74,7 +75,9 @@ export async function accountCounts(request, userId) {
       (SELECT COUNT(*) FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id WHERE l.user_id = @userId) AS prepayments,
       ${tables.rateChanges ? '(SELECT COUNT(*) FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id WHERE l.user_id = @userId)' : '0'} AS rateChanges,
       ${tables.importRules ? '(SELECT COUNT(*) FROM ImportRules WHERE user_id = @userId)' : '0'} AS importRules,
-      ${tables.archive ? '(SELECT COUNT(*) FROM Expenses_Archive WHERE user_id = @userId)' : '0'} AS archivedExpenses
+      ${tables.archive ? '(SELECT COUNT(*) FROM Expenses_Archive WHERE user_id = @userId)' : '0'} AS archivedExpenses,
+      ${tables.netWorth ? '(SELECT COUNT(*) FROM NetWorthAccounts WHERE user_id = @userId)' : '0'} AS netWorthAccounts,
+      ${tables.netWorth ? '(SELECT COUNT(*) FROM NetWorthBalances b JOIN NetWorthAccounts a ON a.id = b.account_id WHERE a.user_id = @userId)' : '0'} AS netWorthBalances
   `)).recordset[0];
   return { counts: { ...row, expenseTotal: Number(row.expenseTotal) }, tables };
 }
@@ -110,6 +113,9 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
   if (expected.rateChanges > 0 && !tables.rateChanges) {
     throw new Error('The backup has loan rate changes but this database has no LoanRateChanges table. Run node scripts/migrate-to-sql.js first.');
   }
+  if (expected.netWorthAccounts > 0 && !tables.netWorth) {
+    throw new Error('The backup has Net Worth accounts but this database has no NetWorthAccounts table. Run node scripts/migrate-to-sql.js first.');
+  }
   if (expected.budgetSteps > 0 && !tables.budgets) {
     throw new Error('The backup has budget history but this database has no CategoryBudgets table. Run node scripts/migrate-to-sql.js first.');
   }
@@ -135,6 +141,7 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
     // Children before parents; the audit trigger records each deleted entry
     await run(`
       ${tables.importRules ? 'DELETE FROM ImportRules WHERE user_id = @userId;' : ''}
+      ${tables.netWorth ? '-- NetWorthBalances rows go with their account (ON DELETE CASCADE)\n      DELETE FROM NetWorthAccounts WHERE user_id = @userId;' : ''}
       ${tables.archive ? 'DELETE FROM Expenses_Archive WHERE user_id = @userId;' : ''}
       DELETE p FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id WHERE l.user_id = @userId;
       ${tables.rateChanges ? 'DELETE c FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id WHERE l.user_id = @userId;' : ''}
@@ -247,6 +254,19 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
     `, doc.archivedExpenses.map(e => ({ ...e, paid_at: sqlDate(e.paid_at), archived_at: sqlDate(e.archived_at) })));
   }
 
+  if (expected.netWorthAccounts > 0) {
+    await run(`
+      INSERT INTO NetWorthAccounts (id, user_id, name, kind, group_key, created_at)
+      SELECT j.id, @userId, j.name, j.kind, j.[group], ISNULL(j.created_at, SYSUTCDATETIME())
+      FROM OPENJSON(@rows) WITH (id UNIQUEIDENTIFIER, name NVARCHAR(100), kind VARCHAR(10), [group] VARCHAR(20), created_at DATETIME2) j;
+    `, doc.netWorthAccounts.map(({ balances: _balances, ...a }) => ({ ...a, created_at: sqlDate(a.created_at) })));
+    await run(`
+      INSERT INTO NetWorthBalances (id, account_id, month, amount, created_at)
+      SELECT j.id, j.account_id, j.month, j.amount, ISNULL(j.created_at, SYSUTCDATETIME())
+      FROM OPENJSON(@rows) WITH (id UNIQUEIDENTIFIER, account_id UNIQUEIDENTIFIER, month VARCHAR(7), amount DECIMAL(18,2), created_at DATETIME2) j;
+    `, doc.netWorthAccounts.flatMap(a => a.balances.map(b => ({ ...b, account_id: a.id, created_at: sqlDate(b.created_at) }))));
+  }
+
   if (doc.settings) {
     // The PIN is never in a backup, so the one set on this account stays
     const read = request();
@@ -298,6 +318,8 @@ function printCounts(title, counts) {
     'loan rate changes': counts.rateChanges,
     'import rules': counts.importRules,
     'archived entries': counts.archivedExpenses,
+    'net worth accounts': counts.netWorthAccounts,
+    'net worth balances': counts.netWorthBalances,
   });
 }
 

@@ -5,6 +5,8 @@
  * cannot pollute shared reference tables.
  */
 
+import { KINDS as NET_WORTH_KINDS, isValidGroup } from '../utils/netWorth.mjs';
+
 export const EXPENSE_TYPES = ['Expense', 'Income', 'EMI', 'Saving'];
 export const SORT_COLUMNS = ['month', 'category', 'amount', 'type'];
 export const CADENCES = ['monthly', 'yearly'];
@@ -414,6 +416,45 @@ export function validateRateChange(body) {
   if (!Number.isFinite(rate) || rate < 0 || rate > 60) return { error: 'annual_rate must be between 0 and 60' };
   const mode = body.mode === 'emi' ? 'emi' : 'tenure';
   return { value: { month, annual_rate: Math.round(rate * 1000) / 1000, mode } };
+}
+
+/**
+ * A Net Worth account: { name, kind: 'asset' | 'liability', group }.
+ * `kind` is set once, when the account is created; a partial update may carry
+ * name and group only. Whether the group fits the kind is checked by the
+ * caller on update, which knows the stored kind.
+ */
+export function validateNetWorthAccount(body, partial = false) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Request body must be an object' };
+  const out = {};
+  if (body.name !== undefined || !partial) {
+    const name = cleanString(body.name, 100);
+    if (!name) return { error: 'name is required' };
+    out.name = name;
+  }
+  if (!partial) {
+    if (!NET_WORTH_KINDS.includes(body.kind)) return { error: 'kind must be "asset" or "liability"' };
+    out.kind = body.kind;
+    const group = body.group === undefined || body.group === null || body.group === '' ? 'other' : body.group;
+    if (!isValidGroup(out.kind, group)) return { error: `group is not one of the ${out.kind} groups` };
+    out.group = group;
+  } else if (body.group !== undefined) {
+    if (typeof body.group !== 'string' || !/^[a-z]{2,20}$/.test(body.group)) return { error: 'group is not valid' };
+    out.group = body.group;
+  }
+  if (partial && Object.keys(out).length === 0) return { error: 'No updatable fields supplied' };
+  return { value: out };
+}
+
+/** What an account was worth in a month: { month, amount }, amount zero or more. */
+export function validateNetWorthBalance(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Request body must be an object' };
+  const month = cleanString(body.month, 7);
+  if (!MONTH_RE.test(month)) return { error: 'month must be YYYY-MM' };
+  const r = optionalAmount(body.amount, 'amount');
+  if (r.error) return r;
+  if (r.value === null) return { error: 'amount is required' };
+  return { value: { month, amount: r.value } };
 }
 
 /**

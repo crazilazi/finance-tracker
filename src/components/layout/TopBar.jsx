@@ -86,6 +86,7 @@ export default function TopBar({ setMobileOpen, palette }) {
     categories: ['Categories', 'Icons, recurring templates, budgets and merges'],
     loans:      ['Loans', 'Balances, payoff dates and prepayment what-ifs'],
     goals:      ['Goals', 'Savings targets and projections'],
+    networth:   ['Net Worth', 'What you own minus what you owe'],
     settings:   ['Settings', 'Privacy defaults, demo data and unlock'],
     data:       ['Data Table', 'Browse all expense records'],
   };

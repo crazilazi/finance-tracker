@@ -3,7 +3,7 @@
 // One JSON document holding everything a user has entered: categories (with
 // budgets, their budget history and card days), expenses, savings goals, loans with their
 // prepayments and rate changes, statement import rules, rows moved to
-// Expenses_Archive, and settings. Written by GET /api/backup, read by scripts/restore-backup.js.
+// Expenses_Archive, Net Worth accounts with their balances, and settings. Written by GET /api/backup, read by scripts/restore-backup.js.
 //
 // This file is .mjs and imports nothing so that the API route, the restore
 // script and the tests can all load it as it is.
@@ -42,6 +42,10 @@ export function settingsForBackup(settings) {
  * `rateChanges` on a loan was added after the first backups were made. It is
  * optional when reading, so those files still restore; the version stays 1.
  *
+ * `netWorthAccounts` (each with its `balances`) is optional when reading too.
+ * Pass `parts.netWorthAccounts` and `parts.netWorthBalances` (rows carrying
+ * account_id); both are empty when the database has no Net Worth tables.
+ *
  * The same goes for `budgetSteps` on a category (budget history). Pass
  * `parts.budgetSteps` as a list of rows carrying category_id; leave it out when
  * the database has no CategoryBudgets table yet, and the categories are written
@@ -66,6 +70,12 @@ export function buildBackup(parts, now = new Date()) {
     const key = lower(b.category_id);
     if (!stepsByCategory.has(key)) stepsByCategory.set(key, []);
     stepsByCategory.get(key).push({ id: b.id, month: b.month, amount: num(b.amount), created_at: iso(b.created_at) });
+  }
+  const balancesByAccount = new Map();
+  for (const b of parts.netWorthBalances || []) {
+    const key = lower(b.account_id);
+    if (!balancesByAccount.has(key)) balancesByAccount.set(key, []);
+    balancesByAccount.get(key).push({ id: b.id, month: b.month, amount: num(b.amount), created_at: iso(b.created_at) });
   }
   const expenseRow = (e) => ({
     id: e.id, month: e.month, category_id: e.category_id, type: e.type,
@@ -103,6 +113,10 @@ export function buildBackup(parts, now = new Date()) {
     })),
     importRules: (parts.importRules || []).map(r => ({ id: r.id, pattern: r.pattern, category_id: r.category_id, created_at: iso(r.created_at) })),
     archivedExpenses: (parts.archivedExpenses || []).map(e => ({ ...expenseRow(e), archived_at: iso(e.archived_at) })),
+    netWorthAccounts: (parts.netWorthAccounts || []).map(a => ({
+      id: a.id, name: a.name, kind: a.kind, group: a.group_key ?? a.group ?? 'other', created_at: iso(a.created_at),
+      balances: balancesByAccount.get(lower(a.id)) || [],
+    })),
     settings: settingsForBackup(parts.settings),
   };
   doc.counts = countBackup(doc);
@@ -124,6 +138,8 @@ export function countBackup(doc) {
     rateChanges: list('loans').reduce((n, l) => n + (Array.isArray(l.rateChanges) ? l.rateChanges.length : 0), 0),
     importRules: list('importRules').length,
     archivedExpenses: list('archivedExpenses').length,
+    netWorthAccounts: list('netWorthAccounts').length,
+    netWorthBalances: list('netWorthAccounts').reduce((n, a) => n + (Array.isArray(a?.balances) ? a.balances.length : 0), 0),
   };
 }
 
@@ -165,7 +181,8 @@ export function backupFileName(exportedAt) {
  * month, that references point at rows in the file, and the uniqueness rules
  * the database enforces (one category per name and type, one expense per month
  * and category, one rule per pattern, one rate change per loan and month,
- * one budget step per category and month). Returns { errors, counts }; errors is
+ * one budget step per category and month, one balance per Net Worth account
+ * and month). Returns { errors, counts }; errors is
  * empty when the file can be restored. At most 20 errors are listed.
  */
 export function validateBackup(doc) {
@@ -180,6 +197,7 @@ export function validateBackup(doc) {
     if (!Array.isArray(doc[key])) fail(`"${key}" is missing or is not a list.`);
   }
   if (doc.archivedExpenses !== undefined && !Array.isArray(doc.archivedExpenses)) fail('"archivedExpenses" is not a list.');
+  if (doc.netWorthAccounts !== undefined && !Array.isArray(doc.netWorthAccounts)) fail('"netWorthAccounts" is not a list.');
   if (doc.settings !== null && doc.settings !== undefined && (typeof doc.settings !== 'object' || Array.isArray(doc.settings))) fail('"settings" is not an object.');
   if (errors.length) return { errors, counts: null };
 
@@ -273,6 +291,29 @@ export function validateBackup(doc) {
       rateMonths.add(c?.month);
       if (!amountOk(c?.annual_rate)) fail(`${at}: annual_rate is not a number.`);
       if (c?.mode !== 'tenure' && c?.mode !== 'emi') fail(`${at}: mode is not "tenure" or "emi".`);
+    });
+  });
+
+  // Missing in backups made before the Net Worth tab existed
+  const accountKeys = new Set();
+  (doc.netWorthAccounts || []).forEach((a, i) => {
+    const where = `netWorthAccounts[${i}]`;
+    takeId(a?.id, where);
+    if (typeof a?.name !== 'string' || !a.name.trim() || a.name.length > 100) fail(`${where}: name is missing or longer than 100 characters.`);
+    if (a?.kind !== 'asset' && a?.kind !== 'liability') fail(`${where}: kind is not "asset" or "liability".`);
+    if (typeof a?.group !== 'string' || !/^[a-z]{2,20}$/.test(a.group)) fail(`${where}: group is not valid.`);
+    const key = `${lower(a?.name ?? '')}|${a?.kind}`;
+    if (accountKeys.has(key)) fail(`${where}: a second ${a?.kind} named "${a?.name}".`);
+    accountKeys.add(key);
+    if (!Array.isArray(a?.balances)) { fail(`${where}: balances is not a list.`); return; }
+    const balanceMonths = new Set();
+    a.balances.forEach((b, j) => {
+      const at = `${where}.balances[${j}]`;
+      takeId(b?.id, at);
+      if (!MONTH_RE.test(String(b?.month))) fail(`${at}: month is not YYYY-MM.`);
+      if (balanceMonths.has(b?.month)) fail(`${at}: a second balance for ${b?.month}.`);
+      balanceMonths.add(b?.month);
+      if (!amountOk(b?.amount)) fail(`${at}: amount is not a number.`);
     });
   });
 

@@ -3,6 +3,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { Menu, Drawer } from 'antd';
 import { CloseOutlined,
   PieChartOutlined,
+  WalletOutlined,
   LineChartOutlined,
   WarningOutlined,
   PartitionOutlined,
@@ -57,6 +58,7 @@ export default function Sidebar({ mobileOpen, setMobileOpen, palette }) {
     { key: 'reconcile', icon: <SyncOutlined />,     label: 'Reconcile' },
     { key: 'loans',     icon: <BankOutlined />,     label: 'Loans' },
     { key: 'goals',     icon: <FlagOutlined />,     label: 'Goals' },
+    { key: 'networth',  icon: <WalletOutlined />,   label: 'Net Worth' },
     { key: 'categories', icon: <TagsOutlined />,    label: 'Categories' },
     { key: 'data',      icon: <TableOutlined />,    label: 'Data Table' },
     { type: 'divider' },
