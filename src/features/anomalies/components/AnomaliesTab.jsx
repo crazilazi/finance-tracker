@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSelector } from 'react-redux';
+import { describeSeriesChart } from '../../../utils/chartSummary.mjs';
 import { Card, Row, Col } from 'antd';
 import { Line } from 'react-chartjs-2';
 import {
@@ -150,7 +151,7 @@ export default function AnomaliesTab() {
       {/* Timeline Chart */}
       <Card title="Anomaly Timeline Overview" className="bg-dark-card border-dark-border text-white shadow-xl">
         <div className="h-[280px]">
-          <Line data={timelineData} options={timelineOptions} />
+          <Line data={timelineData} options={timelineOptions} aria-label={describeSeriesChart('Monthly total spending, with unusual months marked', timelineData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
         </div>
       </Card>
     </div>

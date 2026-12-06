@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSelector, useDispatch } from 'react-redux';
+import { describeSeriesChart } from '../../../utils/chartSummary.mjs';
 import { Card, Row, Col, Select, Slider, Collapse } from 'antd';
 import { Line } from 'react-chartjs-2';
 import {
@@ -412,7 +413,7 @@ export default function SimulatorTab() {
             {/* Growth chart */}
             <Card title="SIP Investment Growth Projection" className="bg-dark-card border-dark-border text-white shadow-xl">
               <div className="h-[260px]">
-                <Line data={chartData} options={chartOptions} />
+                <Line data={chartData} options={chartOptions} aria-label={describeSeriesChart('Simulated portfolio value against the money put in', chartData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
               </div>
             </Card>
           </div>

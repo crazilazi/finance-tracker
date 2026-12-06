@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useSelector } from 'react-redux';
+import { describeSeriesChart } from '../../../utils/chartSummary.mjs';
 import { Card, Row, Col, Select } from 'antd';
 import { Line, Bar } from 'react-chartjs-2';
 import {
@@ -152,7 +153,7 @@ export default function TrendsTab() {
         className="bg-dark-card border-dark-border text-white shadow-xl"
       >
         <div className="h-[300px]">
-          <Line data={trendLineData} options={lineOptions} />
+          <Line data={trendLineData} options={lineOptions} aria-label={describeSeriesChart('Trend over time', trendLineData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
         </div>
       </Card>
 
@@ -161,7 +162,7 @@ export default function TrendsTab() {
         <Col xs={24} lg={12}>
           <Card title="Year-over-Year Spending Comparison" className="bg-dark-card border-dark-border text-white shadow-xl">
             <div className="h-[280px]">
-              <Bar data={yoyData} options={yoyOptions} />
+              <Bar data={yoyData} options={yoyOptions} aria-label={describeSeriesChart('Year over year, one series per year', yoyData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
             </div>
           </Card>
         </Col>

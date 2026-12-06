@@ -1,5 +1,6 @@
 import React from 'react';
 import { useSelector, useDispatch } from 'react-redux';
+import { describeSeriesChart, describePartsChart } from '../../../utils/chartSummary.mjs';
 import { setTableFilters, setCurrentPage } from '../../../features/expenses/expensesSlice';
 import { Card, Row, Col, Progress } from 'antd';
 import { ArrowUpOutlined, ArrowDownOutlined } from '@ant-design/icons';
@@ -317,14 +318,14 @@ export default function DashboardTab() {
         <Col xs={24} lg={16}>
           <Card title="Monthly Spending Overview" className="bg-dark-card border-dark-border text-white shadow-xl">
             <div style={{ height: 'clamp(200px, 30vw, 280px)' }}>
-              <Bar data={barData} options={chartOptions} />
+              <Bar data={barData} options={chartOptions} aria-label={describeSeriesChart('Monthly overview: income, expenses, EMIs and savings', barData, { hidden: hideAmounts, unit: ['month', 'months'] })} />
             </div>
           </Card>
         </Col>
         <Col xs={24} lg={8}>
           <Card title="Category Distribution (Top 8)" className="bg-dark-card border-dark-border text-white shadow-xl">
             <div style={{ height: 'clamp(220px, 35vw, 320px)' }}>
-              {catTotals.length > 0 ? <Doughnut data={donutData} options={donutOptions} /> : (
+              {catTotals.length > 0 ? <Doughnut data={donutData} options={donutOptions} aria-label={describePartsChart('Spending by category', donutData, { hidden: hideAmounts, unit: ['category', 'categories'] })} /> : (
                 <div className="flex items-center justify-center h-full text-gray-500">No data</div>
               )}
             </div>
