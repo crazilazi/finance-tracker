@@ -11,7 +11,8 @@ export const CADENCES = ['monthly', 'yearly'];
 
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MONTH_NUM_RE = /^(0[1-9]|1[0-2])$/;
-const FILTER_RE = /^(all|last\d{1,2}|\d{4}|\d{4}-(0[1-9]|1[0-2]))$/;
+// all, lastN (months), a calendar year, a financial year (fy2026 = Apr 2026 to Mar 2027), or one month
+const FILTER_RE = /^(all|last\d{1,2}|\d{4}|fy\d{4}|\d{4}-(0[1-9]|1[0-2]))$/;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COLOR_RE = /^#[0-9a-f]{6}$/i;
 

@@ -7,6 +7,8 @@ import PrivacyControl from './PrivacyControl';
 import { DARK } from '../ThemeProvider';
 import useViewport from '../../hooks/useViewport';
 import { SMART_QUERY_EXAMPLES } from '../../utils/smartQuery';
+import { financialYearOptions, fyFilterValue, fyLabel } from '../../utils/period.mjs';
+import { localMonth } from '../../utils/paidLabel';
 
 const { Option } = Select;
 
@@ -46,6 +48,8 @@ export default function TopBar({ setMobileOpen, palette }) {
   const currentYear = String(new Date().getFullYear());
   const years = (analytics.allYears && analytics.allYears.length ? analytics.allYears : [currentYear]);
   const yearOptions = years.includes(currentYear) ? years : [currentYear, ...years];
+  // Financial years (April to March) that have entries, plus the current one
+  const fyOptions = financialYearOptions(uniqueMonths, localMonth());
 
   useEffect(() => {
     if (themeMode === 'dark') {
@@ -215,6 +219,9 @@ export default function TopBar({ setMobileOpen, palette }) {
             </Select.OptGroup>
             <Select.OptGroup label="Years">
               {yearOptions.map(y => <Option key={y} value={y}>{y}</Option>)}
+            </Select.OptGroup>
+            <Select.OptGroup label="Financial years (Apr–Mar)">
+              {fyOptions.map(y => <Option key={fyFilterValue(y)} value={fyFilterValue(y)}>{fyLabel(y)}</Option>)}
             </Select.OptGroup>
             <Select.OptGroup label="Months">
               {uniqueMonths.map(m => {
