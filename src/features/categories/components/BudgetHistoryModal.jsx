@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { Modal, Table, Button, Spin, Alert, Popover, InputNumber, Segmented, App } from 'antd';
+import { Modal, Table, Button, Spin, Alert, Popover, InputNumber, Segmented, Select, App } from 'antd';
 import { apiFetch } from '../../../lib/apiClient';
 import { formatMonthLabel } from '../../../utils/exportExpenses';
 import { setUnlockPromptOpen } from '../../expenses/expensesSlice';
 import { DARK, LIGHT } from '../../../components/ThemeProvider';
-import { buildBudgetRows, budgetTotals, rowSummary } from '../../../utils/budgetHistory.mjs';
+import { buildBudgetRows, budgetTotals, rowSummary, categoriesWithoutBudget } from '../../../utils/budgetHistory.mjs';
 
 // Text colours; the light ones are darker so they stay readable on white
 const STATUS_COLORS = {
@@ -79,11 +79,56 @@ function BudgetCell({ row, cell, c, colors, onSave, onRemove }) {
   );
 }
 
+/**
+ * A first budget for a category that is not in the table yet: which category,
+ * from which month, how much. The Budget column of Categories does the same
+ * for the current month, but that column is hidden on narrow screens.
+ */
+function AddBudget({ candidates, months, c, isDark, onAdd }) {
+  const [categoryId, setCategoryId] = useState(null);
+  const [month, setMonth] = useState(null);
+  const [amount, setAmount] = useState(null);
+  const fromMonth = month || months[months.length - 1];
+  const category = candidates.find(x => x.id === categoryId);
+  const ready = !!category && amount > 0;
+
+  const add = () => {
+    if (!ready) return;
+    onAdd(category, fromMonth, amount);
+    setCategoryId(null);
+    setAmount(null);
+  };
+  const popup = isDark ? { popup: { root: 'dark-dropdown' } } : undefined;
+
+  return (
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 12 }}>
+      <span style={{ color: c.TEXT_MUTED }}>Add a budget:</span>
+      <Select
+        showSearch optionFilterProp="label" placeholder="Category" aria-label="Category to budget"
+        value={categoryId} onChange={setCategoryId} style={{ flex: '1 1 180px', minWidth: 160, maxWidth: 280 }} classNames={popup}
+        options={candidates.map(x => ({ value: x.id, label: `${x.icon ? `${x.icon} ` : ''}${x.name} · ${x.type}` }))}
+        notFoundContent="Every category has a budget"
+      />
+      <span style={{ color: c.TEXT_MUTED }}>from</span>
+      <Select
+        aria-label="Month the budget starts" value={fromMonth} onChange={setMonth} style={{ width: 110 }} classNames={popup}
+        options={[...months].reverse().map(m => ({ value: m, label: formatMonthLabel(m) }))}
+      />
+      <InputNumber
+        min={0} precision={0} controls={false} prefix="₹" placeholder="Per month" aria-label="Budget per month"
+        value={amount} onChange={setAmount} onPressEnter={add} style={{ width: 140 }}
+      />
+      <Button type="primary" disabled={!ready} onClick={add}>Add</Button>
+    </div>
+  );
+}
+
 function HistoryBody({ c, isDark }) {
   const { message } = App.useApp();
   const dispatch = useDispatch();
   const [monthCount, setMonthCount] = useState(12);
   const [state, setState] = useState(null);
+  const categories = useSelector(s => s.expenses.categories);
   const colors = isDark ? STATUS_COLORS.dark : STATUS_COLORS.light;
   const wrapRef = useRef(null);
 
@@ -96,6 +141,7 @@ function HistoryBody({ c, isDark }) {
   const data = state?.data;
   const rows = useMemo(() => (data ? buildBudgetRows(data.categories, data.months, data.currentMonth) : []), [data]);
   const totals = useMemo(() => (data ? budgetTotals(rows, data.months) : []), [rows, data]);
+  const candidates = useMemo(() => categoriesWithoutBudget(categories, rows), [categories, rows]);
 
   // Months run left to right, so a table wider than the dialog starts at its
   // right end, on the latest months. Only when the range changes: after a
@@ -178,7 +224,7 @@ function HistoryBody({ c, isDark }) {
         pagination={false}
         scroll={{ x: 'max-content' }}
         className={isDark ? 'dark-table' : ''}
-        locale={{ emptyText: 'No category had a budget in these months. Set one in the Budget column of Categories.' }}
+        locale={{ emptyText: 'No category had a budget in these months. Add one below.' }}
         summary={() => (rows.length < 2 ? null : (
           <Table.Summary.Row>
             <Table.Summary.Cell index={0}><strong>All budgeted</strong></Table.Summary.Cell>
@@ -193,6 +239,7 @@ function HistoryBody({ c, isDark }) {
           </Table.Summary.Row>
         ))}
       />
+      <AddBudget candidates={candidates} months={data.months} c={c} isDark={isDark} onAdd={save} />
       <p style={{ color: c.TEXT_MUTED, fontSize: 12, margin: '12px 0 0' }}>
         <span style={{ color: colors.ok }}>Green</span> is within budget, <span style={{ color: colors.near }}>amber</span> is 80% or more,
         {' '}<span style={{ color: colors.over }}>red</span> is over. A dotted underline marks a month where the budget changed.

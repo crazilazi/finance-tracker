@@ -106,3 +106,15 @@ export function rowSummary(row) {
   if (overMonths === 0) return fullMonths === 1 ? 'Within budget in the 1 finished month' : `Within budget in all ${fullMonths} ${months}`;
   return `Over in ${overMonths} of ${fullMonths} ${months}`;
 }
+
+/**
+ * Categories that can be given a budget from the history view: not archived
+ * and not already a row there (a row means it had a budget in the months
+ * shown, and its cells are where to change it). Sorted by name.
+ */
+export function categoriesWithoutBudget(categories, rows) {
+  const listed = new Set((rows || []).map(r => String(r.id).toLowerCase()));
+  return (categories || [])
+    .filter(c => !c.archived && !listed.has(String(c.id).toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
