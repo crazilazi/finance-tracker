@@ -88,5 +88,8 @@ export const addPrepayment = wrap(mssqlProvider.addPrepayment);
 export const deletePrepayment = wrap(mssqlProvider.deletePrepayment);
 export const saveRateChange = wrap(mssqlProvider.saveRateChange);
 export const deleteRateChange = wrap(mssqlProvider.deleteRateChange);
+export const getBudgetHistory = wrap(mssqlProvider.getBudgetHistory);
+export const saveBudgetStep = wrap(mssqlProvider.saveBudgetStep);
+export const deleteBudgetStep = wrap(mssqlProvider.deleteBudgetStep);
 
 export const getReminders = wrap(mssqlProvider.getReminders);

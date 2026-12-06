@@ -1,13 +1,16 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Card, Progress, Button } from 'antd';
-import { setCurrentPage } from '../../expenses/expensesSlice';
+import { setCurrentPage, setUnlockPromptOpen, selectCan } from '../../expenses/expensesSlice';
+import BudgetHistoryModal from '../../categories/components/BudgetHistoryModal';
 
 /** Spent vs budget for the current month, per category with a budget. */
 export default function BudgetsCard() {
   const dispatch = useDispatch();
   const budgets = useSelector(s => s.expenses.analytics.budgetStatus) || [];
   const hideAmounts = useSelector(s => s.expenses.hideAmounts);
+  const can = useSelector(selectCan);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const fmt = (n) => (hideAmounts || n === null || n === undefined) ? '₹•••••' : '₹' + Math.round(n).toLocaleString('en-IN');
 
   const totalBudget = budgets.reduce((s, b) => s + (b.budget || 0), 0);
@@ -17,7 +20,17 @@ export default function BudgetsCard() {
     <Card
       title={<span>🎯 Budgets this month {budgets.length > 0 && !hideAmounts && <span className="text-xs text-gray-400 font-normal">· {fmt(totalSpent)} of {fmt(totalBudget)}</span>}</span>}
       className="bg-dark-card border-dark-border text-white shadow-xl h-full"
+      extra={budgets.length > 0 && (
+        <Button
+          size="small" type="link"
+          title={can.edit ? 'Spent against budget, month by month' : 'Unlock to see budget history'}
+          onClick={() => (can.edit ? setHistoryOpen(true) : dispatch(setUnlockPromptOpen(true)))}
+        >
+          History
+        </Button>
+      )}
     >
+      <BudgetHistoryModal open={historyOpen && can.edit} onClose={() => setHistoryOpen(false)} />
       {budgets.length === 0 ? (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <span className="text-sm text-gray-400">No budgets yet. Set a monthly budget on any category to track it here and get alerts at 80% and 100%.</span>

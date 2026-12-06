@@ -1,7 +1,7 @@
 // ── Backup file format ──
 //
 // One JSON document holding everything a user has entered: categories (with
-// budgets and card days), expenses, savings goals, loans with their
+// budgets, their budget history and card days), expenses, savings goals, loans with their
 // prepayments and rate changes, statement import rules, rows moved to
 // Expenses_Archive, and settings. Written by GET /api/backup, read by scripts/restore-backup.js.
 //
@@ -41,6 +41,11 @@ export function settingsForBackup(settings) {
  *
  * `rateChanges` on a loan was added after the first backups were made. It is
  * optional when reading, so those files still restore; the version stays 1.
+ *
+ * The same goes for `budgetSteps` on a category (budget history). Pass
+ * `parts.budgetSteps` as a list of rows carrying category_id; leave it out when
+ * the database has no CategoryBudgets table yet, and the categories are written
+ * without the field, like a file from before budget history.
  */
 export function buildBackup(parts, now = new Date()) {
   const prepaymentsByLoan = new Map();
@@ -54,6 +59,13 @@ export function buildBackup(parts, now = new Date()) {
     const key = lower(c.loan_id);
     if (!rateChangesByLoan.has(key)) rateChangesByLoan.set(key, []);
     rateChangesByLoan.get(key).push({ id: c.id, month: c.month, annual_rate: num(c.annual_rate), mode: c.mode, created_at: iso(c.created_at) });
+  }
+  const withBudgetSteps = Array.isArray(parts.budgetSteps);
+  const stepsByCategory = new Map();
+  for (const b of parts.budgetSteps || []) {
+    const key = lower(b.category_id);
+    if (!stepsByCategory.has(key)) stepsByCategory.set(key, []);
+    stepsByCategory.get(key).push({ id: b.id, month: b.month, amount: num(b.amount), created_at: iso(b.created_at) });
   }
   const expenseRow = (e) => ({
     id: e.id, month: e.month, category_id: e.category_id, type: e.type,
@@ -73,6 +85,7 @@ export function buildBackup(parts, now = new Date()) {
       default_amount: num(c.default_amount), budget_amount: num(c.budget_amount),
       cadence: c.cadence ?? null,
       card_statement_day: c.card_statement_day ?? null, card_due_day: c.card_due_day ?? null,
+      ...(withBudgetSteps ? { budgetSteps: stepsByCategory.get(lower(c.id)) || [] } : {}),
     })),
     expenses: (parts.expenses || []).map(expenseRow),
     goals: (parts.goals || []).map(g => ({
@@ -102,6 +115,7 @@ export function countBackup(doc) {
   const cents = (rows) => rows.reduce((sum, e) => sum + Math.round((Number(e.amount) || 0) * 100), 0);
   return {
     categories: list('categories').length,
+    budgetSteps: list('categories').reduce((n, c) => n + (Array.isArray(c?.budgetSteps) ? c.budgetSteps.length : 0), 0),
     expenses: list('expenses').length,
     expenseTotal: cents(list('expenses')) / 100,
     goals: list('goals').length,
@@ -111,6 +125,33 @@ export function countBackup(doc) {
     importRules: list('importRules').length,
     archivedExpenses: list('archivedExpenses').length,
   };
+}
+
+/**
+ * The budget steps a restore writes, as rows carrying category_id.
+ * A category that lists `budgetSteps` gets exactly those. A category from a
+ * file made before budget history has no list; if it has a budget it gets one
+ * step, dated its first entry in the file (the month the backup was made when
+ * it has none), which is what migration 011 does for budgets it finds. Without
+ * that step the category would have a budget and no history, and removing a
+ * later change would leave it with no budget at all. Such rows have id null.
+ */
+export function budgetStepsToRestore(doc) {
+  const firstMonth = new Map();
+  for (const e of Array.isArray(doc?.expenses) ? doc.expenses : []) {
+    const key = lower(e.category_id);
+    if (!firstMonth.has(key) || e.month < firstMonth.get(key)) firstMonth.set(key, e.month);
+  }
+  const madeIn = MONTH_RE.test(String(doc?.exportedAt).slice(0, 7)) ? String(doc.exportedAt).slice(0, 7) : new Date().toISOString().slice(0, 7);
+  const rows = [];
+  for (const c of Array.isArray(doc?.categories) ? doc.categories : []) {
+    if (Array.isArray(c.budgetSteps)) {
+      for (const b of c.budgetSteps) rows.push({ id: b.id, category_id: c.id, month: b.month, amount: b.amount ?? null, created_at: b.created_at ?? null });
+    } else if (Number(c.budget_amount) > 0) {
+      rows.push({ id: null, category_id: c.id, month: firstMonth.get(lower(c.id)) || madeIn, amount: Number(c.budget_amount), created_at: null });
+    }
+  }
+  return rows;
 }
 
 /** finance-tracker-backup-2026-12-05.json, from the backup's own timestamp. */
@@ -123,7 +164,8 @@ export function backupFileName(exportedAt) {
  * Checks a parsed backup before anything is written: the format, every id and
  * month, that references point at rows in the file, and the uniqueness rules
  * the database enforces (one category per name and type, one expense per month
- * and category, one rule per pattern, one rate change per loan and month). Returns { errors, counts }; errors is
+ * and category, one rule per pattern, one rate change per loan and month,
+ * one budget step per category and month). Returns { errors, counts }; errors is
  * empty when the file can be restored. At most 20 errors are listed.
  */
 export function validateBackup(doc) {
@@ -163,6 +205,18 @@ export function validateBackup(doc) {
     for (const field of ['default_amount', 'budget_amount']) {
       if (!amountOk(c?.[field], { allowNull: true })) fail(`${where}: ${field} is not a number.`);
     }
+    // Missing in backups made before budget history existed
+    if (c?.budgetSteps === undefined) return;
+    if (!Array.isArray(c.budgetSteps)) { fail(`${where}: budgetSteps is not a list.`); return; }
+    const stepMonths = new Set();
+    c.budgetSteps.forEach((b, j) => {
+      const at = `${where}.budgetSteps[${j}]`;
+      takeId(b?.id, at);
+      if (!MONTH_RE.test(String(b?.month))) fail(`${at}: month is not YYYY-MM.`);
+      if (stepMonths.has(b?.month)) fail(`${at}: a second budget for ${b?.month}.`);
+      stepMonths.add(b?.month);
+      if (!amountOk(b?.amount, { allowNull: true })) fail(`${at}: amount is not a number.`);
+    });
   });
 
   const knownCategory = (id) => typeof id === 'string' && categoryIds.has(lower(id));

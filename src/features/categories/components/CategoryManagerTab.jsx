@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Card, Table, Input, InputNumber, Select, Switch, Button, Popover, Popconfirm, Tag, Modal, Tooltip, Alert } from 'antd';
-import { PlusOutlined, MergeCellsOutlined, DeleteOutlined, InboxOutlined, UndoOutlined } from '@ant-design/icons';
+import { PlusOutlined, MergeCellsOutlined, DeleteOutlined, InboxOutlined, UndoOutlined, HistoryOutlined } from '@ant-design/icons';
 import useViewport from '../../../hooks/useViewport';
 import { selectCan, setUnlockPromptOpen } from '../../expenses/expensesSlice';
 import { cardDaysLabel } from '../../../utils/cardCategory';
+import BudgetHistoryModal from './BudgetHistoryModal';
 
 const { Option } = Select;
 
@@ -92,6 +93,7 @@ export default function CategoryManagerTab() {
   const [draft, setDraft] = useState('');
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState(null);
+  const [budgetHistoryOpen, setBudgetHistoryOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState('Expense');
 
@@ -236,7 +238,7 @@ export default function CategoryManagerTab() {
       render: (_, record) => editableNumber(record, 'default_amount'),
     },
     {
-      title: <Tooltip title="Monthly budget (used by the budget card, Phase B)">Budget</Tooltip>,
+      title: <Tooltip title="Monthly budget. A change applies from this month on; earlier months keep the budget they had (see Budget history)">Budget</Tooltip>,
       dataIndex: 'budget_amount', key: 'bud', width: 130, responsive: ['lg'],
       render: (_, record) => editableNumber(record, 'budget_amount'),
     },
@@ -301,6 +303,13 @@ export default function CategoryManagerTab() {
           <Button icon={<MergeCellsOutlined />} disabled={selected.length < 2} onClick={openMerge}>
             {isMobile ? `Merge (${selected.length})` : `Merge selected (${selected.length})`}
           </Button>
+          <Button
+            icon={<HistoryOutlined />}
+            title={can.edit ? 'Spent against budget, month by month' : 'Unlock to see budget history'}
+            onClick={() => (can.edit ? setBudgetHistoryOpen(true) : dispatch(setUnlockPromptOpen(true)))}
+          >
+            {isMobile ? 'Budgets' : 'Budget history'}
+          </Button>
           <div style={{ display: 'flex', gap: 6, flex: '1 1 260px', justifyContent: 'flex-end' }}>
             <Input placeholder="New category" value={newName} onChange={e => setNewName(e.target.value)} onPressEnter={createNew} style={{ maxWidth: 200 }} />
             <Select value={newType} onChange={setNewType} style={{ width: 100 }} classNames={{ popup: { root: 'dark-dropdown' } }}>
@@ -323,6 +332,8 @@ export default function CategoryManagerTab() {
           locale={{ emptyText: <div className="text-gray-500">No categories yet. Add one above or record an expense.</div> }}
         />
       </Card>
+
+      <BudgetHistoryModal open={budgetHistoryOpen && can.edit} onClose={() => setBudgetHistoryOpen(false)} />
 
       <Modal
         open={mergeOpen}

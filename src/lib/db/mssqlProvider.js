@@ -5,6 +5,7 @@ import { parseSmartQuery, isEmptySmartQuery } from '../../utils/smartQuery';
 import { demoAmount, demoFactor } from '../privacy';
 import { hideRows, hideSummary, demoSummaryConfig, shapeCategoriesForPrivacy } from './privacyTransforms';
 import { loanSnapshot, currentMonth as currentMonthStr, addMonths } from '../../utils/loanMath';
+import { monthsEndingAt } from '../../utils/budgetHistory.mjs';
 import { projectedCompletion, monthlyNeeded } from '../../utils/goalMath';
 import { detectYearlyItems, nextDueDate, daysUntil } from '../../utils/cadence';
 import { parseFyFilter } from '../../utils/period.mjs';
@@ -1241,6 +1242,7 @@ export async function createCategory(config, { name, type }, userId) {
  */
 export async function updateCategory(config, id, patch, userId) {
   const pool = await getPool(config);
+  const withBudgets = patch.budget_amount !== undefined && await hasBudgetsTable(pool);
   return withTransaction(pool, async (tx) => {
     const existing = await getCategoryById(tx, id, userId);
     if (!existing) throw httpError(404, 'Category not found');
@@ -1288,6 +1290,10 @@ export async function updateCategory(config, id, patch, userId) {
 
     if (sets.length > 0) {
       await req.query(`UPDATE Categories SET ${sets.join(', ')} WHERE id = @id AND user_id = @userId`);
+    }
+    // A changed budget applies from this month on; earlier months keep the one they had
+    if (withBudgets && patch.budget_amount !== undefined && budgetOf(patch.budget_amount) !== budgetOf(existing.budget_amount)) {
+      await writeBudgetStep(tx, id, currentMonthStr(), budgetOf(patch.budget_amount));
     }
     if (patch.type !== undefined && typeId !== existing.type_id) {
       const sync = new mssql.Request(tx);
@@ -1488,11 +1494,11 @@ export async function getBackupData(config, userId) {
 
   const [tables] = await byUser(`
     SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
-           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges,
+           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges, OBJECT_ID('CategoryBudgets', 'U') AS budgets,
            (SELECT username FROM Users WHERE id = @userId) AS username
   `);
 
-  const [categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings] = await Promise.all([
+  const [categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings, budgetSteps] = await Promise.all([
     byUser(`
       SELECT c.id, c.name, t.name AS type, c.icon, c.color, c.is_recurring, c.archived,
              c.default_amount, c.budget_amount, c.cadence, c.card_statement_day, c.card_due_day
@@ -1528,9 +1534,16 @@ export async function getBackupData(config, userId) {
           WHERE a.user_id = @userId ORDER BY a.month, a.id`)
       : [],
     getUserSettings(config, userId),
+    // undefined (not an empty list) without the table: the backup then says nothing about budget history
+    tables.budgets
+      ? byUser(`
+          SELECT b.id, b.category_id, b.month, b.amount, b.created_at
+          FROM CategoryBudgets b JOIN Categories c ON c.id = b.category_id
+          WHERE c.user_id = @userId ORDER BY b.month, b.id`)
+      : undefined,
   ]);
 
-  return { username: tables.username, categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings };
+  return { username: tables.username, categories, budgetSteps, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings };
 }
 
 // ---- Savings goals ---------------------------------------------------------
@@ -1643,6 +1656,158 @@ export async function deleteGoal(config, id, userId) {
   const res = await req.query('DELETE FROM SavingsGoals WHERE id = @id AND user_id = @userId');
   if ((res.rowsAffected[0] || 0) === 0) throw httpError(404, 'Goal not found');
   return { deleted: true };
+}
+
+// ---- Budget history ----------------------------------------------------------
+
+// Budget steps live in CategoryBudgets (migration 011): "from this month on the
+// budget is X". Categories.budget_amount stays the budget in force now and is
+// kept equal to the amount of the latest step. Until the migration has run,
+// budgets work as before and the history is reported as not available.
+let budgetsTableSeen = false;
+async function hasBudgetsTable(pool) {
+  if (budgetsTableSeen) return true;
+  const res = await pool.request().query(`SELECT OBJECT_ID('CategoryBudgets', 'U') AS id`);
+  budgetsTableSeen = !!res.recordset[0]?.id;
+  return budgetsTableSeen;
+}
+
+/** A budget as stored in a step: a positive number, or null for none. */
+const budgetOf = (v) => {
+  const n = num(v);
+  return n > 0 ? n : null;
+};
+
+/** Inserts or replaces the step of one category and month. Returns its id. */
+async function writeBudgetStep(tx, categoryId, month, amount) {
+  const req = new mssql.Request(tx);
+  req.input('categoryId', mssql.UniqueIdentifier, categoryId);
+  req.input('month', mssql.VarChar(7), month);
+  req.input('amount', mssql.Decimal(18, 2), amount);
+  const res = await req.query(`
+    -- UPDLOCK + HOLDLOCK: two saves for the same category and month serialise here
+    DECLARE @id UNIQUEIDENTIFIER = (
+      SELECT id FROM CategoryBudgets WITH (UPDLOCK, HOLDLOCK) WHERE category_id = @categoryId AND month = @month
+    );
+    IF @id IS NOT NULL
+    BEGIN
+      UPDATE CategoryBudgets SET amount = @amount WHERE id = @id;
+    END
+    ELSE
+    BEGIN
+      SET @id = NEWID();
+      INSERT INTO CategoryBudgets (id, category_id, month, amount) VALUES (@id, @categoryId, @month, @amount);
+    END
+    SELECT @id AS id;
+  `);
+  return res.recordset[0].id;
+}
+
+/** Sets Categories.budget_amount to the amount of the category's latest step (NULL when it has none). */
+async function syncCurrentBudget(tx, categoryId) {
+  const req = new mssql.Request(tx);
+  req.input('categoryId', mssql.UniqueIdentifier, categoryId);
+  const res = await req.query(`
+    UPDATE Categories
+    SET budget_amount = (SELECT TOP 1 b.amount FROM CategoryBudgets b WHERE b.category_id = @categoryId ORDER BY b.month DESC)
+    WHERE id = @categoryId;
+    SELECT budget_amount FROM Categories WHERE id = @categoryId;
+  `);
+  return num(res.recordset[0]?.budget_amount);
+}
+
+/**
+ * Every category that has budget steps, with the steps and what was spent in
+ * each of the last `monthCount` months:
+ *   { available, currentMonth, months, categories: [{ id, name, icon, type, archived, steps, spent }] }
+ * Real amounts; the route serves it to an unlocked tab only.
+ */
+export async function getBudgetHistory(config, userId, monthCount = 12) {
+  const pool = await getPool(config);
+  const now = currentMonthStr();
+  const months = monthsEndingAt(now, monthCount);
+  if (!(await hasBudgetsTable(pool))) return { available: false, currentMonth: now, months, categories: [] };
+
+  const byUser = () => {
+    const r = pool.request();
+    r.input('userId', mssql.UniqueIdentifier, userId);
+    r.input('fromMonth', mssql.VarChar(7), months[0]);
+    r.input('toMonth', mssql.VarChar(7), now);
+    return r;
+  };
+  const [steps, spending] = await Promise.all([
+    byUser().query(`
+      SELECT b.id, b.category_id, b.month, b.amount, c.name, c.icon, c.archived, t.name AS type
+      FROM CategoryBudgets b
+      JOIN Categories c ON c.id = b.category_id
+      JOIN Types t ON t.id = c.type_id
+      WHERE c.user_id = @userId
+      ORDER BY c.name, b.month`),
+    byUser().query(`
+      SELECT e.category_id, e.month, SUM(e.amount) AS spent
+      FROM Expenses e
+      WHERE e.user_id = @userId AND e.month >= @fromMonth AND e.month <= @toMonth
+        AND EXISTS (SELECT 1 FROM CategoryBudgets b WHERE b.category_id = e.category_id)
+      GROUP BY e.category_id, e.month`),
+  ]);
+
+  const byId = new Map();
+  for (const r of steps.recordset) {
+    if (!byId.has(r.category_id)) {
+      byId.set(r.category_id, { id: r.category_id, name: r.name, icon: r.icon || null, type: r.type, archived: !!r.archived, steps: [], spent: {} });
+    }
+    byId.get(r.category_id).steps.push({ id: r.id, month: r.month, amount: num(r.amount) });
+  }
+  for (const r of spending.recordset) {
+    const category = byId.get(r.category_id);
+    if (category) category.spent[r.month] = num(r.spent) || 0;
+  }
+  return { available: true, currentMonth: now, months, categories: [...byId.values()] };
+}
+
+/**
+ * Records that the category's budget is `amount` from `month` on (null = no
+ * budget); a step already recorded for that month is replaced. The month cannot
+ * be in the future, so the latest step is always the budget in force now.
+ */
+export async function saveBudgetStep(config, { category_id: categoryId, month, amount }, userId) {
+  const pool = await getPool(config);
+  if (!(await hasBudgetsTable(pool))) {
+    throw httpError(409, 'Budget history needs a database update that has not been applied yet (migration 011). Run node scripts/migrate-to-sql.js.');
+  }
+  if (month > currentMonthStr()) throw httpError(400, 'A budget cannot be set for a month that has not started.');
+  return withTransaction(pool, async (tx) => {
+    const own = new mssql.Request(tx);
+    own.input('id', mssql.UniqueIdentifier, categoryId);
+    own.input('userId', mssql.UniqueIdentifier, userId);
+    const found = (await own.query('SELECT id FROM Categories WHERE id = @id AND user_id = @userId')).recordset[0];
+    if (!found) throw httpError(404, 'Category not found');
+
+    const id = await writeBudgetStep(tx, categoryId, month, budgetOf(amount));
+    return { id, budget_amount: await syncCurrentBudget(tx, categoryId) };
+  });
+}
+
+/** Removes one step; the months it covered go back to the step before it. */
+export async function deleteBudgetStep(config, stepId, userId) {
+  const pool = await getPool(config);
+  if (!(await hasBudgetsTable(pool))) throw httpError(404, 'Budget change not found');
+  return withTransaction(pool, async (tx) => {
+    const req = new mssql.Request(tx);
+    req.input('id', mssql.UniqueIdentifier, stepId);
+    req.input('userId', mssql.UniqueIdentifier, userId);
+    const res = await req.query(`
+      DECLARE @categoryId UNIQUEIDENTIFIER = (
+        SELECT b.category_id FROM CategoryBudgets b JOIN Categories c ON c.id = b.category_id
+        WHERE b.id = @id AND c.user_id = @userId
+      );
+      DELETE FROM CategoryBudgets WHERE id = @id AND category_id = @categoryId;
+      SELECT @categoryId AS category_id;
+    `);
+    const categoryId = res.recordset[0]?.category_id;
+    if (!categoryId) throw httpError(404, 'Budget change not found');
+    return { deleted: true, category_id: categoryId, budget_amount: await syncCurrentBudget(tx, categoryId) };
+  });
 }
 
 // ---- Loans ------------------------------------------------------------------
