@@ -1,13 +1,19 @@
 import { withDefaults, isWriteAllowed, deriveDemoKey } from './privacy';
 import { authenticate, clearSessionCookie } from './session';
 import { resolveMode } from './unlockGrants';
+import { isConnectFailure } from '../utils/dbRetry.mjs';
+
+export const DB_UNREACHABLE = 'The database could not be reached. Try again in a moment.';
 
 /**
  * Log the real error server-side and return a generic message to the client.
- * Raw driver/SQL error text must never reach the browser.
+ * Raw driver/SQL error text must never reach the browser. When no database
+ * connection could be had (after the retries in dbProvider) the answer is 503,
+ * so the app can say what happened instead of "Internal server error".
  */
 export function sendServerError(res, err, context = 'api') {
   console.error(`[${context}]`, err);
+  if (isConnectFailure(err)) { res.status(503).json({ error: DB_UNREACHABLE }); return; }
   res.status(500).json({ error: 'Internal server error' });
 }
 

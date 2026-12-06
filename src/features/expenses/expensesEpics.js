@@ -594,7 +594,8 @@ export const checkAuthSessionEpic = (action$) =>
           }
           return of(setUser({ authenticated: false, username: null, email: null }), setLoading(false));
         }),
-        catchError(() => of(setUser({ authenticated: false, username: null, email: null }), setLoading(false)))
+        // No answer (offline, or the server could not check the session) is not the same as signed out
+        catchError(() => of(setUser({ authenticated: false, username: null, email: null, unreachable: true }), setLoading(false)))
       )
     )
   );
