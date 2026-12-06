@@ -31,5 +31,46 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "New entry",
+      "short_name": "New",
+      "description": "Add an expense, EMI, saving or income",
+      "url": "/?action=new",
+      "icons": [
+        {
+          "src": "/icons/icon-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Data table",
+      "short_name": "Data",
+      "description": "Open the list of entries",
+      "url": "/#/data",
+      "icons": [
+        {
+          "src": "/icons/icon-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Reconcile a statement",
+      "short_name": "Reconcile",
+      "description": "Import a bank or card statement",
+      "url": "/#/reconcile",
+      "icons": [
+        {
+          "src": "/icons/icon-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }
