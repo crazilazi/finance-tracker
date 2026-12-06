@@ -344,6 +344,28 @@ export function nextStep({ apply, replace, occupied }) {
   return { action: 'restore' };
 }
 
+/**
+ * Asks a question on the terminal and resolves to the answer. Resolves to null
+ * when the input ends first (run from a script or a scheduler, or Ctrl+D):
+ * readline leaves the question unanswered in that case, and the process would
+ * otherwise end with exit code 0 as if the restore had happened.
+ */
+export async function ask(question, input = process.stdin, output = process.stdout) {
+  const rl = readline.createInterface({ input, output });
+  try {
+    // Listening for the line itself, not rl.question(): its promise settles a
+    // step later, after the 'close' of a piped answer has already been seen
+    return await new Promise((resolve) => {
+      rl.once('line', resolve);
+      rl.once('close', () => resolve(null));
+      rl.setPrompt(question);
+      rl.prompt();
+    });
+  } finally {
+    rl.close();
+  }
+}
+
 async function run() {
   const file = arg('file');
   const apply = process.argv.includes('--apply');
@@ -389,12 +411,11 @@ async function run() {
     }
 
     if (!assumeYes) {
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
       const question = occupied
         ? `\nDelete everything in ${user.username}'s account and restore the backup?`
         : `\nRestore the backup into ${user.username}'s account?`;
-      const answer = await rl.question(`${question} Type "restore" to confirm: `);
-      rl.close();
+      const answer = await ask(`${question} Type "restore" to confirm: `);
+      if (answer === null) throw new Error('\nNo answer could be read, so nothing changed. To restore without the question, add --yes.');
       if (answer.trim() !== 'restore') throw new Error('Aborted; nothing changed.');
     }
 

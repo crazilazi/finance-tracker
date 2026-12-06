@@ -442,3 +442,15 @@ test('--apply on an account with data needs --replace', () => {
   assert.equal(nextStep({ apply: true, replace: true, occupied: true }).action, 'restore');
   assert.equal(nextStep({ apply: true, replace: false, occupied: false }).action, 'restore');
 });
+
+test('the confirmation question gives the typed answer, and null when the input ends without one', async () => {
+  const { ask } = await import('../scripts/restore-backup.js');
+  const { Readable, Writable } = await import('node:stream');
+  const quiet = () => new Writable({ write(chunk, encoding, done) { done(); } });
+  assert.equal(await ask('Sure? ', Readable.from(['restore\n']), quiet()), 'restore');
+  assert.equal(await ask('Sure? ', Readable.from(['no\n']), quiet()), 'no');
+  // A piped answer without a line ending still counts
+  assert.equal(await ask('Sure? ', Readable.from(['restore']), quiet()), 'restore');
+  // No terminal: a script, a scheduler or a closed pipe
+  assert.equal(await ask('Sure? ', Readable.from([]), quiet()), null);
+});
