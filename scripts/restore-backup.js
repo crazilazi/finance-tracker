@@ -279,6 +279,27 @@ function printCounts(title, counts) {
   });
 }
 
+/**
+ * What a run does, from its flags and whether the account already holds data:
+ *   report   the check without --apply: say what a restore would need, change nothing
+ *   refuse   --apply on an account with data, without --replace
+ *   restore  go ahead
+ */
+export function nextStep({ apply, replace, occupied }) {
+  if (!apply) {
+    return {
+      action: 'report',
+      message: occupied
+        ? 'Nothing changed. To delete what is in the account now and restore the file, add --apply --replace.'
+        : 'Nothing changed. Add --apply to restore the file.',
+    };
+  }
+  if (occupied && !replace) {
+    return { action: 'refuse', message: 'This account already has data. Add --replace to delete it and restore the backup in its place.' };
+  }
+  return { action: 'restore' };
+}
+
 async function run() {
   const file = arg('file');
   const apply = process.argv.includes('--apply');
@@ -316,11 +337,10 @@ async function run() {
     if (occupied) printCounts('In the account now:', current.counts);
     else console.log('The account has no data yet.');
 
-    if (occupied && !replace) {
-      throw new Error('This account already has data. Add --replace to delete it and restore the backup in its place.');
-    }
-    if (!apply) {
-      console.log(`\nNothing changed. Add --apply to ${occupied ? 'delete what is in the account now and ' : ''}restore the file.`);
+    const next = nextStep({ apply, replace, occupied });
+    if (next.action === 'refuse') throw new Error(next.message);
+    if (next.action === 'report') {
+      console.log(`\n${next.message}`);
       return;
     }
 

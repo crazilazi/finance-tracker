@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildBackup, validateBackup, countBackup, backupFileName, settingsForBackup, BACKUP_FORMAT } from '../src/utils/backupFormat.mjs';
-import { restoreBackup, countDifferences } from '../scripts/restore-backup.js';
+import { restoreBackup, countDifferences, nextStep } from '../scripts/restore-backup.js';
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const FOOD = id(1), LOAN_CAT = id(2), SALARY = id(3);
@@ -257,4 +257,23 @@ test('with replace, rate changes are deleted before their loans', async () => {
   const wipe = db.writes()[0].sql;
   assert.ok(wipe.indexOf('DELETE c FROM LoanRateChanges') !== -1);
   assert.ok(wipe.indexOf('DELETE c FROM LoanRateChanges') < wipe.indexOf('DELETE FROM Loans'));
+});
+
+test('a check without --apply never fails, whether or not the account has data', () => {
+  // The check is the first thing run against a live account, so it has to report, not refuse
+  for (const replace of [false, true]) {
+    const full = nextStep({ apply: false, replace, occupied: true });
+    assert.equal(full.action, 'report');
+    assert.match(full.message, /Nothing changed/);
+    assert.match(full.message, /--apply --replace/);
+    const empty = nextStep({ apply: false, replace, occupied: false });
+    assert.equal(empty.action, 'report');
+    assert.doesNotMatch(empty.message, /--replace/);
+  }
+});
+
+test('--apply on an account with data needs --replace', () => {
+  assert.equal(nextStep({ apply: true, replace: false, occupied: true }).action, 'refuse');
+  assert.equal(nextStep({ apply: true, replace: true, occupied: true }).action, 'restore');
+  assert.equal(nextStep({ apply: true, replace: false, occupied: false }).action, 'restore');
 });
