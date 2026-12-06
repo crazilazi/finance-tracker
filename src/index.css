@@ -58,6 +58,10 @@ html, body, #root {
 [data-theme="dark"] .ant-table-tbody > tr:hover > td,
 [data-theme="dark"] .ant-table-tbody > tr.ant-table-row:hover > td { background: rgba(255,255,255,0.025) !important; }
 [data-theme="dark"] .ant-table-placeholder                         { background: #161d30 !important; }
+/* A pinned column sits on top of the cells that scroll under it, so it needs a solid background */
+[data-theme="dark"] .ant-table-thead > tr > th.ant-table-cell-fix   { background: #1d2436 !important; }
+[data-theme="dark"] .ant-table-tbody > tr > td.ant-table-cell-fix,
+[data-theme="dark"] .ant-table-tbody > tr:hover > td.ant-table-cell-fix { background: #161d30 !important; }
 [data-theme="dark"] .ant-empty-description                         { color: #6b7280 !important; }
 
 /* Pagination */
@@ -191,6 +195,9 @@ html, body, #root {
 [data-theme="light"] .ant-table-tbody > tr:hover > td,
 [data-theme="light"] .ant-table-tbody > tr.ant-table-row:hover > td { background: #f8fafc !important; }
 [data-theme="light"] .ant-table-placeholder                         { background: #ffffff !important; }
+[data-theme="light"] .ant-table-thead > tr > th.ant-table-cell-fix   { background: #f8fafc !important; }
+[data-theme="light"] .ant-table-tbody > tr > td.ant-table-cell-fix,
+[data-theme="light"] .ant-table-tbody > tr:hover > td.ant-table-cell-fix { background: #ffffff !important; }
 [data-theme="light"] .ant-empty-description                         { color: #94a3b8 !important; }
 
 /* Pagination */

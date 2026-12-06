@@ -8,8 +8,9 @@
  *   --user <username or id>   which account to restore into, when the database has more than one
  *
  * What a restore does, in one transaction:
- *   1. With --replace: deletes the account's categories, entries, goals, loans,
- *      prepayments, rate changes, import rules and archived rows. Without it the script
+ *   1. With --replace: deletes the account's categories (with their budget
+ *      history), entries, goals, loans, prepayments, rate changes, import rules
+ *      and archived rows. Without it the script
  *      refuses to touch an account that already has any of these.
  *   2. Inserts every row from the file with its original id, so links between
  *      rows (an entry's category, a goal's category, a rule's category) hold.
@@ -32,12 +33,12 @@ import readline from 'readline/promises';
 import mssql from 'mssql';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
-import { validateBackup, countBackup } from '../src/utils/backupFormat.mjs';
+import { validateBackup, countBackup, budgetStepsToRestore } from '../src/utils/backupFormat.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const COUNT_KEYS = ['categories', 'expenses', 'expenseTotal', 'goals', 'loans', 'prepayments', 'rateChanges', 'importRules', 'archivedExpenses'];
+const COUNT_KEYS = ['categories', 'budgetSteps', 'expenses', 'expenseTotal', 'goals', 'loans', 'prepayments', 'rateChanges', 'importRules', 'archivedExpenses'];
 
 const inr = (n) => '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 // SQL Server reads "2026-11-05T10:00:00.000" as that instant; the trailing Z is dropped
@@ -58,13 +59,14 @@ function fail(message) {
 export async function accountCounts(request, userId) {
   const tables = (await request().query(`
     SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
-           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges
+           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges, OBJECT_ID('CategoryBudgets', 'U') AS budgets
   `)).recordset[0];
   const req = request();
   req.input('userId', mssql.UniqueIdentifier, userId);
   const row = (await req.query(`
     SELECT
       (SELECT COUNT(*) FROM Categories WHERE user_id = @userId) AS categories,
+      ${tables.budgets ? '(SELECT COUNT(*) FROM CategoryBudgets b JOIN Categories c ON c.id = b.category_id WHERE c.user_id = @userId)' : '0'} AS budgetSteps,
       (SELECT COUNT(*) FROM Expenses WHERE user_id = @userId) AS expenses,
       (SELECT ISNULL(SUM(amount), 0) FROM Expenses WHERE user_id = @userId) AS expenseTotal,
       (SELECT COUNT(*) FROM SavingsGoals WHERE user_id = @userId) AS goals,
@@ -108,6 +110,14 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
   if (expected.rateChanges > 0 && !tables.rateChanges) {
     throw new Error('The backup has loan rate changes but this database has no LoanRateChanges table. Run node scripts/migrate-to-sql.js first.');
   }
+  if (expected.budgetSteps > 0 && !tables.budgets) {
+    throw new Error('The backup has budget history but this database has no CategoryBudgets table. Run node scripts/migrate-to-sql.js first.');
+  }
+  // With the table present every budget gets a history row: the ones in the
+  // file, or one made here for a budget from a file older than budget history.
+  // Without it nothing is written; migration 011 makes those rows when it runs.
+  const budgetSteps = tables.budgets ? budgetStepsToRestore(doc) : [];
+  expected.budgetSteps = budgetSteps.length;
 
   const typeNames = new Set((await request().query('SELECT name FROM Types')).recordset.map(r => r.name));
   const usedTypes = new Set([...doc.categories, ...doc.expenses, ...(doc.archivedExpenses || [])].map(r => r.type));
@@ -131,6 +141,7 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
       DELETE FROM Loans WHERE user_id = @userId;
       DELETE FROM SavingsGoals WHERE user_id = @userId;
       DELETE FROM Expenses WHERE user_id = @userId;
+      -- CategoryBudgets rows go with their category (ON DELETE CASCADE)
       DELETE FROM Categories WHERE user_id = @userId;
     `);
   }
@@ -144,7 +155,17 @@ export async function restoreBackup(request, doc, userId, { replace = false } = 
       cadence VARCHAR(10), card_statement_day TINYINT, card_due_day TINYINT
     ) j
     JOIN Types t ON t.name = j.type;
-  `, doc.categories.map(c => ({ ...c, is_recurring: bit(c.is_recurring), archived: bit(c.archived) })));
+  `, doc.categories.map(({ budgetSteps: _steps, ...c }) => ({ ...c, is_recurring: bit(c.is_recurring), archived: bit(c.archived) })));
+
+  if (budgetSteps.length > 0) {
+    await run(`
+      INSERT INTO CategoryBudgets (id, category_id, month, amount, created_at)
+      SELECT ISNULL(j.id, NEWID()), j.category_id, j.month, j.amount, ISNULL(j.created_at, SYSUTCDATETIME())
+      FROM OPENJSON(@rows) WITH (
+        id UNIQUEIDENTIFIER, category_id UNIQUEIDENTIFIER, month VARCHAR(7), amount DECIMAL(18,2), created_at DATETIME2
+      ) j;
+    `, budgetSteps.map(b => ({ ...b, created_at: sqlDate(b.created_at) })));
+  }
 
   const expenseShape = `
       id UNIQUEIDENTIFIER, category_id UNIQUEIDENTIFIER, type VARCHAR(50), month VARCHAR(7),
@@ -268,6 +289,7 @@ function printCounts(title, counts) {
   console.log(title);
   console.table({
     categories: counts.categories,
+    'budget history rows': counts.budgetSteps,
     entries: counts.expenses,
     'entries total': inr(counts.expenseTotal),
     goals: counts.goals,

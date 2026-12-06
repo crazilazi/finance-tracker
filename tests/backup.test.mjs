@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBackup, validateBackup, countBackup, backupFileName, settingsForBackup, BACKUP_FORMAT } from '../src/utils/backupFormat.mjs';
+import { buildBackup, validateBackup, countBackup, backupFileName, settingsForBackup, budgetStepsToRestore, BACKUP_FORMAT } from '../src/utils/backupFormat.mjs';
 import { restoreBackup, countDifferences } from '../scripts/restore-backup.js';
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -36,7 +36,7 @@ test('buildBackup holds every kind of row and counts them', () => {
   assert.equal(doc.format, BACKUP_FORMAT);
   assert.equal(doc.version, 1);
   assert.equal(doc.exportedAt, '2026-12-05T08:00:00.000Z');
-  assert.deepEqual(doc.counts, { categories: 3, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, rateChanges: 1, importRules: 1, archivedExpenses: 1 });
+  assert.deepEqual(doc.counts, { categories: 3, budgetSteps: 0, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, rateChanges: 1, importRules: 1, archivedExpenses: 1 });
   assert.equal(doc.expenses[0].paid_at, '2026-11-05T10:00:00.000Z');
   // A prepayment is nested under its loan, whatever the case of the id
   assert.deepEqual(doc.loans[0].prepayments.map(p => p.id), [id(31)]);
@@ -93,7 +93,7 @@ test('validateBackup lists at most 20 problems', () => {
 
 // ── restoreBackup against a scripted stand-in for the database driver ──────────
 
-const EMPTY = { categories: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, rateChanges: 0, importRules: 0, archivedExpenses: 0 };
+const EMPTY = { categories: 0, budgetSteps: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, rateChanges: 0, importRules: 0, archivedExpenses: 0 };
 
 /**
  * Records every query. `countsQueue` answers the "what is in the account"
@@ -198,6 +198,94 @@ test('countDifferences compares the total in paise', () => {
   const a = { ...EMPTY, expenseTotal: 0.1 + 0.2 };
   assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.3 }), []);
   assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.31, goals: 1 }), ['expenseTotal', 'goals']);
+});
+
+// ── Budget history (added to the format later, like rate changes) ────────────
+
+const STEPS = [
+  { id: id(60), category_id: FOOD.toUpperCase(), month: '2026-03', amount: 5000, created_at: new Date('2026-03-02T00:00:00.000Z') },
+  { id: id(61), category_id: FOOD, month: '2026-09', amount: 6000, created_at: null },
+  { id: id(62), category_id: SALARY, month: '2026-01', amount: null, created_at: null },
+];
+const backupWithSteps = () => buildBackup({ ...parts(), budgetSteps: STEPS }, new Date('2026-12-05T08:00:00.000Z'));
+const ALL_TABLES = { importRules: 1, archive: 1, rateChanges: 1, budgets: 1 };
+
+test('budget steps are nested under their category and counted', () => {
+  const doc = backupWithSteps();
+  assert.deepEqual(doc.categories[0].budgetSteps, [
+    { id: id(60), month: '2026-03', amount: 5000, created_at: '2026-03-02T00:00:00.000Z' },
+    { id: id(61), month: '2026-09', amount: 6000, created_at: null },
+  ]);
+  assert.deepEqual(doc.categories[1].budgetSteps, [], 'a category without steps still says so');
+  assert.deepEqual(doc.categories[2].budgetSteps, [{ id: id(62), month: '2026-01', amount: null, created_at: null }]);
+  assert.equal(doc.counts.budgetSteps, 3);
+  assert.deepEqual(validateBackup(fromFile(doc)).errors, []);
+});
+
+test('without the table the backup says nothing about budget history', () => {
+  const doc = backup(); // parts() has no budgetSteps, as when CategoryBudgets does not exist
+  assert.equal('budgetSteps' in doc.categories[0], false);
+  assert.equal(doc.counts.budgetSteps, 0);
+});
+
+test('validateBackup checks budget steps', () => {
+  const firstError = (change) => { const doc = fromFile(backupWithSteps()); change(doc); return validateBackup(doc).errors[0]; };
+  assert.match(firstError(d => { d.categories[0].budgetSteps = 'none'; }), /budgetSteps is not a list/);
+  assert.match(firstError(d => { d.categories[0].budgetSteps[0].month = '2026-3'; }), /budgetSteps\[0\]: month is not YYYY-MM/);
+  assert.match(firstError(d => { d.categories[0].budgetSteps[0].amount = '5000'; }), /amount is not a number/);
+  assert.match(firstError(d => { d.categories[0].budgetSteps[1].month = '2026-03'; }), /second budget for 2026-03/);
+  assert.match(firstError(d => { d.categories[0].budgetSteps[0].id = d.categories[1].id; }), /is used twice/);
+});
+
+test('the steps to restore: those in the file, or one made for a budget from an older file', () => {
+  const withSteps = fromFile(backupWithSteps());
+  assert.deepEqual(budgetStepsToRestore(withSteps).map(b => [b.id, b.category_id, b.month, b.amount]), [
+    [id(60), FOOD, '2026-03', 5000], [id(61), FOOD, '2026-09', 6000], [id(62), SALARY, '2026-01', null],
+  ]);
+
+  // An older file: Food has a budget of 6000 and its first entry is in 2026-11
+  const older = fromFile();
+  assert.deepEqual(budgetStepsToRestore(older), [{ id: null, category_id: FOOD, month: '2026-11', amount: 6000, created_at: null }]);
+  // No entry for the category: the month the backup was made
+  older.expenses = older.expenses.filter(e => e.category_id !== FOOD);
+  assert.equal(budgetStepsToRestore(older)[0].month, '2026-12');
+  // A category that lists no steps gets none made up, even with a budget
+  older.categories[0].budgetSteps = [];
+  assert.deepEqual(budgetStepsToRestore(older), []);
+});
+
+test('restore writes budget steps right after the categories, which go in without the nested list', async () => {
+  const doc = fromFile(backupWithSteps());
+  const db = fakeDb({ tables: ALL_TABLES, countsQueue: [EMPTY, countBackup(doc)] });
+  const result = await restoreBackup(db.request, doc, USER);
+  assert.equal(result.budgetSteps, 3);
+  const order = db.writes().map(c => (c.sql.match(/INSERT INTO (\w+)/) || [])[1]).filter(Boolean);
+  assert.deepEqual(order.slice(0, 3), ['Categories', 'CategoryBudgets', 'Expenses']);
+  assert.equal(db.inserted('Categories')[0].budgetSteps, undefined);
+  assert.deepEqual(db.inserted('CategoryBudgets')[0], { id: id(60), category_id: FOOD, month: '2026-03', amount: 5000, created_at: '2026-03-02T00:00:00.000' });
+});
+
+test('an older backup gets a budget step made for each budget, and the count is checked against that', async () => {
+  const doc = fromFile(); // no budgetSteps anywhere; Food has a budget
+  const db = fakeDb({ tables: ALL_TABLES, countsQueue: [EMPTY, { ...countBackup(doc), budgetSteps: 1 }] });
+  await restoreBackup(db.request, doc, USER);
+  assert.deepEqual(db.inserted('CategoryBudgets'), [{ id: null, category_id: FOOD, month: '2026-11', amount: 6000, created_at: null }]);
+
+  // If that row did not arrive, the restore fails
+  const missing = fakeDb({ tables: ALL_TABLES, countsQueue: [EMPTY, countBackup(doc)] });
+  await assert.rejects(restoreBackup(missing.request, doc, USER), /budgetSteps: file 1, database 0/);
+});
+
+test('budget history in the file needs the CategoryBudgets table; an older file restores without it', async () => {
+  const doc = fromFile(backupWithSteps());
+  const noTable = fakeDb({ countsQueue: [EMPTY] }); // default tables: no budgets
+  await assert.rejects(restoreBackup(noTable.request, doc, USER), /no CategoryBudgets table/);
+  assert.equal(noTable.writes().length, 0);
+
+  const older = fromFile();
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(older)] });
+  await restoreBackup(db.request, older, USER);
+  assert.equal(db.inserted('CategoryBudgets'), null, 'migration 011 makes the rows when it runs');
 });
 
 // ── Loan rate changes (added to the format after the first backups) ───────────

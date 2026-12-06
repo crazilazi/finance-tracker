@@ -417,6 +417,20 @@ export function validateRateChange(body) {
 }
 
 /**
+ * A budget step: { category_id, month, amount }. From `month` on the
+ * category's budget is `amount`; null, empty or 0 means no budget from then on.
+ */
+export function validateBudgetStep(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Request body must be an object' };
+  if (!isGuid(body.category_id)) return { error: 'category_id must be a GUID' };
+  const month = cleanString(body.month, 7);
+  if (!MONTH_RE.test(month)) return { error: 'month must be YYYY-MM' };
+  const r = optionalAmount(body.amount, 'amount');
+  if (r.error) return r;
+  return { value: { category_id: body.category_id, month, amount: r.value && r.value > 0 ? r.value : null } };
+}
+
+/**
  * A statement import rule: { pattern, category_id }.
  * The pattern is the text looked for in a statement line. It is stored
  * lower-case with single spaces, 3 to 100 characters: shorter text would match
