@@ -23,6 +23,7 @@ const SettingsTab = lazy(() => import('./features/settings/components/SettingsTa
 const DataTableTab = lazy(() => import('./features/expenses/components/DataTableTab'));
 
 import ExpenseModal from './features/expenses/components/ExpenseModal';
+import { readLaunchAction, withoutLaunchAction } from './utils/launchAction.mjs';
 import CopyMonthModal from './features/expenses/components/CopyMonthModal';
 import MissingScannerModal from './features/expenses/components/MissingScannerModal';
 import Login from './components/Login';
@@ -71,7 +72,9 @@ export default function App() {
   const c           = isDark ? DARK : LIGHT;  // active palette
 
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [modalOpen, setModalOpen]   = useState(false);
+  // A home-screen shortcut can ask for the new-entry form ("/?action=new", see utils/launchAction.mjs).
+  // The form is only rendered once signed in, so it opens then.
+  const [modalOpen, setModalOpen]   = useState(() => readLaunchAction(window.location.search) === 'new');
   const [modalPreset, setModalPreset] = useState(null);
   const [copyModalOpen, setCopyModalOpen] = useState(false);
   const [scannerModalOpen, setScannerModalOpen] = useState(false);
@@ -84,6 +87,13 @@ export default function App() {
       dispatch({ type: 'expenses/checkAuthSession' });
     }
   }, [dispatch]);
+
+  // Drop the shortcut's parameter from the address, so a reload does not open the form again
+  useEffect(() => {
+    if (readLaunchAction(window.location.search)) {
+      window.history.replaceState(window.history.state, '', withoutLaunchAction(window.location.pathname, window.location.search, window.location.hash));
+    }
+  }, []);
 
   // Hash routing ⇄ Redux. On first load an empty hash falls back to the persisted page.
   const persistedPage = useRef(currentPage);
