@@ -7,6 +7,7 @@ import { hideRows, hideSummary, demoSummaryConfig, shapeCategoriesForPrivacy } f
 import { loanSnapshot, currentMonth as currentMonthStr, addMonths } from '../../utils/loanMath';
 import { projectedCompletion, monthlyNeeded } from '../../utils/goalMath';
 import { detectYearlyItems, nextDueDate, daysUntil } from '../../utils/cadence';
+import { parseFyFilter } from '../../utils/period.mjs';
 
 let poolPromise = null;
 
@@ -149,6 +150,12 @@ function buildWhere(req, opts, privacy = REAL) {
       req.input('monthCutoff', mssql.VarChar(7), shiftMonth(current, -(n - 1)));
       req.input('monthCurrent', mssql.VarChar(7), current);
       conditions.push('e.month >= @monthCutoff AND e.month <= @monthCurrent');
+    } else if (parseFyFilter(filter)) {
+      // A financial year, April to March
+      const fy = parseFyFilter(filter);
+      req.input('fyFrom', mssql.VarChar(7), fy.from);
+      req.input('fyTo', mssql.VarChar(7), fy.to);
+      conditions.push('e.month >= @fyFrom AND e.month <= @fyTo');
     } else if (filter.length === 4) {
       req.input('yearFilter', mssql.VarChar(4), filter);
       conditions.push('e.month LIKE @yearFilter + N\'-%\'');
@@ -330,6 +337,7 @@ export async function getAnalytics(config, params, userId, privacy = REAL) {
   if (filter && filter !== 'all') {
     let cutoffStr;
     if (filter.startsWith('last')) cutoffStr = shiftMonth(currentMonthStr(), -(parseInt(filter.replace('last', ''), 10) - 1));
+    else if (parseFyFilter(filter)) cutoffStr = parseFyFilter(filter).from;
     else if (filter.length === 4) cutoffStr = `${filter}-01`;
     else cutoffStr = filter;
     const obReq = pool.request();
