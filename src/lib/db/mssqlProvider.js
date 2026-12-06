@@ -1472,11 +1472,11 @@ export async function deleteImportRule(config, id, userId) {
 
 /**
  * Every row the user owns, with real amounts, as plain recordsets:
- * { username, categories, expenses, goals, loans, prepayments, importRules,
- *   archivedExpenses, settings }.
- * ImportRules (migration 009) and Expenses_Archive (created by
- * scripts/archive-old-expenses.js) are read only when they exist, so a backup
- * does not depend on either.
+ * { username, categories, expenses, goals, loans, prepayments, rateChanges,
+ *   importRules, archivedExpenses, settings }.
+ * ImportRules (migration 009), LoanRateChanges (migration 010) and
+ * Expenses_Archive (created by scripts/archive-old-expenses.js) are read only
+ * when they exist, so a backup does not depend on any of them.
  */
 export async function getBackupData(config, userId) {
   const pool = await getPool(config);
@@ -1488,10 +1488,11 @@ export async function getBackupData(config, userId) {
 
   const [tables] = await byUser(`
     SELECT OBJECT_ID('ImportRules', 'U') AS importRules, OBJECT_ID('Expenses_Archive', 'U') AS archive,
+           OBJECT_ID('LoanRateChanges', 'U') AS rateChanges,
            (SELECT username FROM Users WHERE id = @userId) AS username
   `);
 
-  const [categories, expenses, goals, loans, prepayments, importRules, archivedExpenses, settings] = await Promise.all([
+  const [categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings] = await Promise.all([
     byUser(`
       SELECT c.id, c.name, t.name AS type, c.icon, c.color, c.is_recurring, c.archived,
              c.default_amount, c.budget_amount, c.cadence, c.card_statement_day, c.card_due_day
@@ -1511,6 +1512,12 @@ export async function getBackupData(config, userId) {
       SELECT p.id, p.loan_id, p.month, p.amount, p.mode, p.created_at
       FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id
       WHERE l.user_id = @userId ORDER BY p.month, p.id`),
+    tables.rateChanges
+      ? byUser(`
+          SELECT c.id, c.loan_id, c.month, c.annual_rate, c.mode, c.created_at
+          FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id
+          WHERE l.user_id = @userId ORDER BY c.month, c.id`)
+      : [],
     tables.importRules
       ? byUser('SELECT id, pattern, category_id, created_at FROM ImportRules WHERE user_id = @userId ORDER BY pattern')
       : [],
@@ -1523,7 +1530,7 @@ export async function getBackupData(config, userId) {
     getUserSettings(config, userId),
   ]);
 
-  return { username: tables.username, categories, expenses, goals, loans, prepayments, importRules, archivedExpenses, settings };
+  return { username: tables.username, categories, expenses, goals, loans, prepayments, rateChanges, importRules, archivedExpenses, settings };
 }
 
 // ---- Savings goals ---------------------------------------------------------
@@ -1640,7 +1647,18 @@ export async function deleteGoal(config, id, userId) {
 
 // ---- Loans ------------------------------------------------------------------
 
-function shapeLoan(row, prepayments) {
+// Rate changes live in LoanRateChanges (migration 010). Until that migration
+// has run, loans are read without them and adding one is refused, so a deploy
+// that arrives before the migration does not break the Loans tab.
+let rateChangesTableSeen = false;
+async function hasRateChangesTable(pool) {
+  if (rateChangesTableSeen) return true;
+  const res = await pool.request().query(`SELECT OBJECT_ID('LoanRateChanges', 'U') AS id`);
+  rateChangesTableSeen = !!res.recordset[0]?.id;
+  return rateChangesTableSeen;
+}
+
+function shapeLoan(row, prepayments, rateChanges = []) {
   return {
     id: row.id,
     name: row.name,
@@ -1653,6 +1671,7 @@ function shapeLoan(row, prepayments) {
     emiAmount: num(row.emi_amount),
     created_at: row.created_at,
     prepayments: prepayments.map(p => ({ id: p.id, month: p.month, amount: num(p.amount), mode: p.mode })),
+    rateChanges: rateChanges.map(c => ({ id: c.id, month: c.month, annualRate: num(c.annual_rate), mode: c.mode })),
   };
 }
 
@@ -1662,7 +1681,10 @@ export async function getLoans(config, userId, privacy = REAL) {
   loansReq.input('userId', mssql.UniqueIdentifier, userId);
   const preReq = pool.request();
   preReq.input('userId', mssql.UniqueIdentifier, userId);
-  const [loansRes, preRes] = await Promise.all([
+  const rateReq = pool.request();
+  rateReq.input('userId', mssql.UniqueIdentifier, userId);
+  const withRates = await hasRateChangesTable(pool);
+  const [loansRes, preRes, rateRes] = await Promise.all([
     loansReq.query(`
       SELECT l.*, c.name AS category FROM Loans l
       LEFT JOIN Categories c ON c.id = l.category_id
@@ -1671,6 +1693,12 @@ export async function getLoans(config, userId, privacy = REAL) {
     preReq.query(`
       SELECT p.* FROM LoanPrepayments p JOIN Loans l ON l.id = p.loan_id WHERE l.user_id = @userId ORDER BY p.month ASC
     `),
+    withRates
+      ? rateReq.query(`
+          SELECT c.id, c.loan_id, c.month, c.annual_rate, c.mode
+          FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id WHERE l.user_id = @userId ORDER BY c.month ASC
+        `)
+      : { recordset: [] },
   ]);
 
   const preByLoan = {};
@@ -1678,9 +1706,15 @@ export async function getLoans(config, userId, privacy = REAL) {
     const k = String(p.loan_id).toLowerCase();
     (preByLoan[k] = preByLoan[k] || []).push(p);
   }
+  const ratesByLoan = {};
+  for (const c of rateRes.recordset) {
+    const k = String(c.loan_id).toLowerCase();
+    (ratesByLoan[k] = ratesByLoan[k] || []).push(c);
+  }
 
   return loansRes.recordset.map(row => {
-    let loan = shapeLoan(row, preByLoan[String(row.id).toLowerCase()] || []);
+    const key = String(row.id).toLowerCase();
+    let loan = shapeLoan(row, preByLoan[key] || [], ratesByLoan[key] || []);
     if (privacy.mode === 'demo') {
       const f = demoFactor(privacy.demoKey, `loan:${loan.id}`);
       const scale = (v) => (v === null || v === undefined ? v : Math.round(v * f / 100) * 100);
@@ -1776,6 +1810,64 @@ export async function deletePrepayment(config, loanId, prepaymentId, userId) {
     WHERE p.id = @id AND p.loan_id = @loanId AND l.user_id = @userId
   `);
   if ((res.rowsAffected[0] || 0) === 0) throw httpError(404, 'Prepayment not found');
+  return { deleted: true };
+}
+
+/**
+ * Records that the loan's rate is `annual_rate` from `month` on; a change
+ * already recorded for that month is replaced. Refused with 400 when the month
+ * is before the loan's first EMI, where it would have no effect.
+ */
+export async function saveRateChange(config, loanId, input, userId) {
+  const pool = await getPool(config);
+  if (!(await hasRateChangesTable(pool))) {
+    throw httpError(409, 'Rate changes need a database update that has not been applied yet (migration 010). Run node scripts/migrate-to-sql.js.');
+  }
+  return withTransaction(pool, async (tx) => {
+    const own = new mssql.Request(tx);
+    own.input('id', mssql.UniqueIdentifier, loanId);
+    own.input('userId', mssql.UniqueIdentifier, userId);
+    const loan = (await own.query('SELECT start_month FROM Loans WHERE id = @id AND user_id = @userId')).recordset[0];
+    if (!loan) throw httpError(404, 'Loan not found');
+    if (input.month < loan.start_month) throw httpError(400, `The loan's first EMI is in ${loan.start_month}; a rate change cannot be earlier than that.`);
+
+    const req = new mssql.Request(tx);
+    req.input('loanId', mssql.UniqueIdentifier, loanId);
+    req.input('month', mssql.VarChar(7), input.month);
+    req.input('rate', mssql.Decimal(6, 3), input.annual_rate);
+    req.input('mode', mssql.VarChar(10), input.mode);
+    const res = await req.query(`
+      -- UPDLOCK + HOLDLOCK: two saves for the same loan and month serialise here
+      DECLARE @id UNIQUEIDENTIFIER = (
+        SELECT id FROM LoanRateChanges WITH (UPDLOCK, HOLDLOCK) WHERE loan_id = @loanId AND month = @month
+      );
+      IF @id IS NOT NULL
+      BEGIN
+        UPDATE LoanRateChanges SET annual_rate = @rate, mode = @mode WHERE id = @id;
+      END
+      ELSE
+      BEGIN
+        SET @id = NEWID();
+        INSERT INTO LoanRateChanges (id, loan_id, month, annual_rate, mode) VALUES (@id, @loanId, @month, @rate, @mode);
+      END
+      SELECT @id AS id;
+    `);
+    return { id: res.recordset[0].id };
+  });
+}
+
+export async function deleteRateChange(config, loanId, rateChangeId, userId) {
+  const pool = await getPool(config);
+  if (!(await hasRateChangesTable(pool))) throw httpError(404, 'Rate change not found');
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, rateChangeId);
+  req.input('loanId', mssql.UniqueIdentifier, loanId);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query(`
+    DELETE c FROM LoanRateChanges c JOIN Loans l ON l.id = c.loan_id
+    WHERE c.id = @id AND c.loan_id = @loanId AND l.user_id = @userId
+  `);
+  if ((res.rowsAffected[0] || 0) === 0) throw httpError(404, 'Rate change not found');
   return { deleted: true };
 }
 

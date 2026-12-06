@@ -22,6 +22,7 @@ const parts = () => ({
   goals: [{ id: id(20), name: 'Emergency fund', category_id: null, target_amount: 300000, target_month: '2027-12', expected_annual_rate: 6.5, starting_amount: 10000, created_at: new Date('2026-01-01T00:00:00.000Z') }],
   loans: [{ id: id(30), name: 'Home', category_id: LOAN_CAT, principal: 3000000, annual_rate: 8.5, tenure_months: 240, start_month: '2024-01', emi_amount: null, created_at: new Date('2024-01-01T00:00:00.000Z') }],
   prepayments: [{ id: id(31), loan_id: id(30).toUpperCase(), month: '2026-03', amount: 100000, mode: 'tenure', created_at: null }],
+  rateChanges: [{ id: id(32), loan_id: id(30).toUpperCase(), month: '2025-04', annual_rate: 9.15, mode: 'emi', created_at: new Date('2025-04-02T00:00:00.000Z') }],
   importRules: [{ id: id(40), pattern: 'swiggy', category_id: FOOD, created_at: null }],
   archivedExpenses: [{ id: id(50), month: '2023-05', category_id: FOOD, type: 'Expense', amount: 3000, notes: null, sheet: null, paid_at: null, archived_at: new Date('2026-06-01T00:00:00.000Z') }],
   settings: { privacy: { defaultMode: 'hidden', unlockMinutes: 15, unlockPinHash: 'scrypt$salt$hash', demoSeed: 7 }, other: { a: 1 } },
@@ -35,7 +36,7 @@ test('buildBackup holds every kind of row and counts them', () => {
   assert.equal(doc.format, BACKUP_FORMAT);
   assert.equal(doc.version, 1);
   assert.equal(doc.exportedAt, '2026-12-05T08:00:00.000Z');
-  assert.deepEqual(doc.counts, { categories: 3, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, importRules: 1, archivedExpenses: 1 });
+  assert.deepEqual(doc.counts, { categories: 3, expenses: 3, expenseTotal: 186500.5, goals: 1, loans: 1, prepayments: 1, rateChanges: 1, importRules: 1, archivedExpenses: 1 });
   assert.equal(doc.expenses[0].paid_at, '2026-11-05T10:00:00.000Z');
   // A prepayment is nested under its loan, whatever the case of the id
   assert.deepEqual(doc.loans[0].prepayments.map(p => p.id), [id(31)]);
@@ -92,13 +93,13 @@ test('validateBackup lists at most 20 problems', () => {
 
 // ── restoreBackup against a scripted stand-in for the database driver ──────────
 
-const EMPTY = { categories: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, importRules: 0, archivedExpenses: 0 };
+const EMPTY = { categories: 0, expenses: 0, expenseTotal: 0, goals: 0, loans: 0, prepayments: 0, rateChanges: 0, importRules: 0, archivedExpenses: 0 };
 
 /**
  * Records every query. `countsQueue` answers the "what is in the account"
  * query, in order (before the restore, then after it).
  */
-function fakeDb({ countsQueue, tables = { importRules: 1, archive: 1 }, types = ['Expense', 'Income', 'EMI', 'Saving'], settings = null }) {
+function fakeDb({ countsQueue, tables = { importRules: 1, archive: 1, rateChanges: 1 }, types = ['Expense', 'Income', 'EMI', 'Saving'], settings = null }) {
   const calls = [];
   const request = () => {
     const inputs = {};
@@ -131,7 +132,7 @@ test('restore into an empty account inserts every table, parents first, and veri
   assert.deepEqual(result, countBackup(doc));
 
   const order = db.writes().map(c => (c.sql.match(/INSERT INTO (\w+)|CREATE TABLE (\w+)|(DELETE)|UPDATE (\w+)/) || []).slice(1).find(Boolean));
-  assert.deepEqual(order, ['Categories', 'Expenses', 'SavingsGoals', 'Loans', 'LoanPrepayments', 'ImportRules', 'Expenses_Archive', 'Expenses_Archive', 'UserSettings']);
+  assert.deepEqual(order, ['Categories', 'Expenses', 'SavingsGoals', 'Loans', 'LoanPrepayments', 'LoanRateChanges', 'ImportRules', 'Expenses_Archive', 'Expenses_Archive', 'UserSettings']);
   assert.ok(db.writes().every(c => c.inputs.userId === USER));
 
   assert.equal(db.inserted('Categories').length, 3);
@@ -160,16 +161,16 @@ test('with replace, the account is emptied first, children before parents', asyn
 });
 
 test('tables that do not exist are neither emptied nor counted', async () => {
-  const doc = fromFile(); doc.importRules = []; doc.archivedExpenses = [];
-  const db = fakeDb({ tables: { importRules: null, archive: null }, countsQueue: [{ ...EMPTY, expenses: 1 }, countBackup(doc)] });
+  const doc = fromFile(); doc.importRules = []; doc.archivedExpenses = []; doc.loans[0].rateChanges = [];
+  const db = fakeDb({ tables: { importRules: null, archive: null, rateChanges: null }, countsQueue: [{ ...EMPTY, expenses: 1 }, countBackup(doc)] });
   await restoreBackup(db.request, doc, USER, { replace: true });
   const sql = db.calls.map(c => c.sql).join('\n');
-  assert.equal(/ImportRules WHERE|Expenses_Archive WHERE|INSERT INTO ImportRules|INSERT INTO Expenses_Archive/.test(sql), false);
+  assert.equal(/ImportRules WHERE|Expenses_Archive WHERE|INSERT INTO ImportRules|INSERT INTO Expenses_Archive|LoanRateChanges c|INSERT INTO LoanRateChanges/.test(sql), false);
 });
 
 test('rules in the file need the ImportRules table; a missing type stops the restore too', async () => {
   const doc = fromFile();
-  const noTable = fakeDb({ tables: { importRules: null, archive: 1 }, countsQueue: [EMPTY] });
+  const noTable = fakeDb({ tables: { importRules: null, archive: 1, rateChanges: 1 }, countsQueue: [EMPTY] });
   await assert.rejects(restoreBackup(noTable.request, doc, USER), /no ImportRules table/);
   assert.equal(noTable.writes().length, 0);
 
@@ -197,4 +198,63 @@ test('countDifferences compares the total in paise', () => {
   const a = { ...EMPTY, expenseTotal: 0.1 + 0.2 };
   assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.3 }), []);
   assert.deepEqual(countDifferences(a, { ...EMPTY, expenseTotal: 0.31, goals: 1 }), ['expenseTotal', 'goals']);
+});
+
+// ── Loan rate changes (added to the format after the first backups) ───────────
+
+test('rate changes are nested under their loan and counted', () => {
+  const doc = backup();
+  assert.deepEqual(doc.loans[0].rateChanges, [{ id: id(32), month: '2025-04', annual_rate: 9.15, mode: 'emi', created_at: '2025-04-02T00:00:00.000Z' }]);
+  assert.equal(countBackup(doc).rateChanges, 1);
+  assert.deepEqual(validateBackup(fromFile(doc)).errors, []);
+});
+
+test('a backup made before rate changes existed still validates and restores', async () => {
+  const doc = fromFile();
+  delete doc.loans[0].rateChanges;
+  const { errors, counts } = validateBackup(doc);
+  assert.deepEqual(errors, []);
+  assert.equal(counts.rateChanges, 0);
+
+  // Restores into a database that does not have the table either
+  const db = fakeDb({ tables: { importRules: 1, archive: 1, rateChanges: null }, countsQueue: [EMPTY, countBackup(doc)] });
+  await restoreBackup(db.request, doc, USER);
+  assert.equal(db.inserted('LoanRateChanges'), null);
+  assert.equal(db.inserted('Loans').length, 1);
+});
+
+test('validateBackup checks rate changes', () => {
+  const firstError = (change) => { const doc = fromFile(); change(doc); return validateBackup(doc).errors[0] || ''; };
+  assert.match(firstError(d => { d.loans[0].rateChanges = 'none'; }), /rateChanges is not a list/);
+  assert.match(firstError(d => { d.loans[0].rateChanges[0].month = '2025-4'; }), /rateChanges\[0\]: month is not YYYY-MM/);
+  assert.match(firstError(d => { d.loans[0].rateChanges[0].annual_rate = '9'; }), /annual_rate is not a number/);
+  assert.match(firstError(d => { d.loans[0].rateChanges[0].mode = 'both'; }), /mode is not "tenure" or "emi"/);
+  assert.match(firstError(d => { d.loans[0].rateChanges.push({ ...d.loans[0].rateChanges[0], id: id(33) }); }), /second rate change for 2025-04/);
+  assert.match(firstError(d => { d.loans[0].rateChanges[0].id = d.loans[0].id; }), /is used twice/);
+});
+
+test('restore inserts rate changes after their loans and without the nested lists', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(doc)] });
+  await restoreBackup(db.request, doc, USER);
+  assert.deepEqual(db.inserted('LoanRateChanges'), [{ id: id(32), month: '2025-04', annual_rate: 9.15, mode: 'emi', created_at: '2025-04-02T00:00:00.000', loan_id: id(30) }]);
+  assert.equal(db.inserted('Loans')[0].rateChanges, undefined);
+  const order = db.writes().map(c => (c.sql.match(/INSERT INTO (\w+)/) || [])[1]).filter(Boolean);
+  assert.ok(order.indexOf('Loans') < order.indexOf('LoanRateChanges'));
+});
+
+test('rate changes in the file need the LoanRateChanges table', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ tables: { importRules: 1, archive: 1, rateChanges: null }, countsQueue: [EMPTY] });
+  await assert.rejects(restoreBackup(db.request, doc, USER), /no LoanRateChanges table/);
+  assert.equal(db.writes().length, 0);
+});
+
+test('with replace, rate changes are deleted before their loans', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [{ ...EMPTY, loans: 1, rateChanges: 2 }, countBackup(doc)] });
+  await restoreBackup(db.request, doc, USER, { replace: true });
+  const wipe = db.writes()[0].sql;
+  assert.ok(wipe.indexOf('DELETE c FROM LoanRateChanges') !== -1);
+  assert.ok(wipe.indexOf('DELETE c FROM LoanRateChanges') < wipe.indexOf('DELETE FROM Loans'));
 });

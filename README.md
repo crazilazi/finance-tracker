@@ -86,6 +86,7 @@ A state-of-the-art, highly intuitive user-scoped financial analytics platform bu
 - **Safe writes.** While hidden you can still add entries you type yourself, but existing rows are never touched: creating an entry for a month and category that already has one is refused with `409`, and **Fill all missing** skips those rows and tells you how many it skipped. Editing, deleting, bulk sync and undo need an unlock. In demo mode every change is refused with `423 Locked`.
 - **Settings tab**: default mode, mask category names, unlock window, PIN, demo-seed reshuffle.
 - **Loans**: principal, rate, tenure and start month give outstanding balance, payoff date, interest paid, an amortisation chart, recorded prepayments, a what-if prepayment slider and a "which loan to prepay first" ranking.
+- **Rate changes**: for a floating-rate loan, open **Rate changes** on the loan and record the new rate from the month it applies, with what the bank did: **Same EMI** (the loan runs longer or shorter) or **Reset EMI** (the EMI is worked out again for the months that remain). The balance, payoff date, interest and the prepayment what-if all follow. The loan warns you when the EMI no longer covers the interest. Needs migration `010_loan_rate_changes` (`node scripts/migrate-to-sql.js`); until it has run, loans work as before and recording a rate change is refused with a message saying so.
 - **Goals**: link a savings target to a category; progress, six-month average contribution, projected completion and the monthly amount needed to hit a target month.
 - **Budgets & Upcoming** on the dashboard: spent vs budget per category with 80%/100% alerts, yearly items detected from your history, credit-card due dates, and an income nudge when no salary has been recorded.
 
@@ -190,7 +191,7 @@ node scripts/archive-old-expenses.js --restore --apply          # put every arch
 ```
 Totals, charts and the opening balance then start from zero at the cut-off month. Savings goals linked to a category absorb its archived total into their starting amount, so their progress does not change. The move is one transaction, rows keep their ids, and a restore reverses it exactly. A restore refuses if you have since added an entry for an archived month and category, or deleted a category that archived rows use; archive unused categories instead of deleting them.
 
-**Backup and restore.** Settings > **Download backup** saves one JSON file with everything you have entered: categories with their budgets and card days, every entry, goals, loans and prepayments, statement import rules, archived years and your settings. It needs an unlocked tab, because the file holds real amounts. The file is not encrypted, and the PIN is never in it.
+**Backup and restore.** Settings > **Download backup** saves one JSON file with everything you have entered: categories with their budgets and card days, every entry, goals, loans with their prepayments and rate changes, statement import rules, archived years and your settings. It needs an unlocked tab, because the file holds real amounts. The file is not encrypted, and the PIN is never in it.
 
 To restore, run the script with the admin connection:
 ```bash

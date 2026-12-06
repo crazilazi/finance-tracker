@@ -404,6 +404,18 @@ export function validatePrepayment(body) {
   return { value: { month, amount: r.value, mode } };
 }
 
+/** Body of POST /api/loans/:id/rate-changes: from `month` on the loan's rate is `annual_rate`. */
+export function validateRateChange(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Request body must be an object' };
+  const month = cleanString(body.month, 7);
+  if (!MONTH_RE.test(month)) return { error: 'month must be YYYY-MM' };
+  if (body.annual_rate === null || body.annual_rate === undefined || body.annual_rate === '') return { error: 'annual_rate is required' };
+  const rate = Number(body.annual_rate);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 60) return { error: 'annual_rate must be between 0 and 60' };
+  const mode = body.mode === 'emi' ? 'emi' : 'tenure';
+  return { value: { month, annual_rate: Math.round(rate * 1000) / 1000, mode } };
+}
+
 /**
  * A statement import rule: { pattern, category_id }.
  * The pattern is the text looked for in a statement line. It is stored

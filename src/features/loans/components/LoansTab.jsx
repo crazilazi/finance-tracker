@@ -19,7 +19,10 @@ function LoanCard({ loan, fmt, can, mutate, onEdit, hideAmounts }) {
   const [simAmount, setSimAmount] = useState(0);
   const [simMonth, setSimMonth] = useState(addMonths(currentMonth(), 1));
   const [preForm] = Form.useForm();
+  const [rateForm] = Form.useForm();
   const closed = loan.monthsLeft === 0;
+  const rateChanges = loan.rateChanges || [];
+  const currentRate = loan.currentRate ?? loan.annualRate;
 
   const sim = useMemo(() => {
     if (!can.real || !simAmount || closed) return null;
@@ -49,11 +52,15 @@ function LoanCard({ loan, fmt, can, mutate, onEdit, hideAmounts }) {
     mutate({ type: 'expenses/addPrepayment', payload: { loanId: loan.id, prepayment: { month: values.month.format('YYYY-MM'), amount: values.amount, mode: values.mode || 'tenure' } } });
     preForm.resetFields();
   };
+  const saveRateChange = (values) => {
+    mutate({ type: 'expenses/saveRateChange', payload: { loanId: loan.id, rateChange: { month: values.month.format('YYYY-MM'), annual_rate: values.annual_rate, mode: values.mode || 'tenure' } } });
+    rateForm.resetFields();
+  };
 
   return (
     <Card
       className="bg-dark-card border-dark-border text-white shadow-xl"
-      title={<span><BankOutlined /> {loan.name} {closed ? <Tag color="green">closed</Tag> : <Tag>{loan.annualRate}% · {loan.tenureMonths} mo</Tag>}{loan.category && <Tag color="blue">{loan.category}</Tag>}</span>}
+      title={<span><BankOutlined /> {loan.name} {closed ? <Tag color="green">closed</Tag> : <Tag>{currentRate}% · {loan.tenureMonths} mo</Tag>}{loan.category && <Tag color="blue">{loan.category}</Tag>}</span>}
       extra={
         <div style={{ display: 'flex', gap: 4 }}>
           <Button size="small" type="text" icon={<EditOutlined />} onClick={() => onEdit(loan)} />
@@ -79,6 +86,11 @@ function LoanCard({ loan, fmt, can, mutate, onEdit, hideAmounts }) {
         ))}
       </div>
       <Progress percent={loan.progressPct} size="small" strokeColor="#f97316" railColor="rgba(255,255,255,0.06)" format={p => `${p}% repaid`} />
+      {!closed && loan.emiCoversInterest === false && (
+        <div className="text-xs text-red-300" style={{ marginTop: 6 }}>
+          At {currentRate}% the EMI no longer covers the month&apos;s interest, so the balance is not coming down. Record the new EMI with the rate change (choose &quot;Reset EMI&quot;), or set an EMI override on the loan.
+        </div>
+      )}
 
       {schedule.length > 0 && (
         <div style={{ height: 160, marginTop: 8 }}>
@@ -99,6 +111,31 @@ function LoanCard({ loan, fmt, can, mutate, onEdit, hideAmounts }) {
       )}
 
       <Collapse ghost size="small" style={{ marginTop: 8 }} items={[{
+        key: 'rate',
+        label: <span className="text-xs text-gray-400">Rate changes · {rateChanges.length}</span>,
+        children: (
+          <div className="flex flex-col gap-2">
+            <div className="text-xs text-gray-500">
+              Started at {loan.annualRate}% in {monthLabel(loan.startMonth)}. For a floating-rate loan, record each change from the month it applies.
+              A second change in the same month replaces the first.
+            </div>
+            {rateChanges.map(c => (
+              <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }} className="text-sm">
+                <span>{monthLabel(c.month)} · <b>{c.annualRate}%</b> <span className="text-gray-500 text-xs">({c.mode === 'emi' ? 'EMI reset' : 'same EMI'})</span></span>
+                <Popconfirm title="Remove this rate change?" onConfirm={() => mutate({ type: 'expenses/deleteRateChange', payload: { loanId: loan.id, id: c.id } })}>
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label={`Remove the rate change of ${monthLabel(c.month)}`} />
+                </Popconfirm>
+              </div>
+            ))}
+            <Form form={rateForm} layout="inline" onFinish={saveRateChange} initialValues={{ month: dayjs(), mode: 'tenure' }} style={{ gap: 8 }}>
+              <Form.Item name="month" rules={[{ required: true }]}><DatePicker picker="month" size="small" aria-label="Month the new rate applies from" /></Form.Item>
+              <Form.Item name="annual_rate" rules={[{ required: true, message: 'Rate' }]}><InputNumber size="small" min={0} max={60} step={0.05} placeholder="New rate %" aria-label="New annual rate in percent" style={{ width: 110 }} /></Form.Item>
+              <Form.Item name="mode"><Select size="small" style={{ width: 130 }} aria-label="What the bank did with the EMI" classNames={{ popup: { root: 'dark-dropdown' } }}><Option value="tenure">Same EMI</Option><Option value="emi">Reset EMI</Option></Select></Form.Item>
+              <Form.Item><Button size="small" type="primary" htmlType="submit" icon={<PlusOutlined />}>Record</Button></Form.Item>
+            </Form>
+          </div>
+        ),
+      }, {
         key: 'pre',
         label: <span className="text-xs text-gray-400">Prepayments · {loan.prepayments.length}</span>,
         children: (

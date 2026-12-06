@@ -86,5 +86,7 @@ export const updateLoan = wrap(mssqlProvider.updateLoan);
 export const deleteLoan = wrap(mssqlProvider.deleteLoan);
 export const addPrepayment = wrap(mssqlProvider.addPrepayment);
 export const deletePrepayment = wrap(mssqlProvider.deletePrepayment);
+export const saveRateChange = wrap(mssqlProvider.saveRateChange);
+export const deleteRateChange = wrap(mssqlProvider.deleteRateChange);
 
 export const getReminders = wrap(mssqlProvider.getReminders);

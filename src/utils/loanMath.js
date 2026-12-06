@@ -35,12 +35,26 @@ export function emiFor(principal, annualRate, tenureMonths) {
  * prepayments: [{ month, amount, mode: 'tenure' | 'emi' }]
  *   tenure → EMI unchanged, loan closes earlier
  *   emi    → EMI recomputed over the remaining original tenure
+ * rateChanges: [{ month, annualRate, mode: 'tenure' | 'emi' }]
+ *   From `month` on, interest is charged at `annualRate`. `annualRate` on the
+ *   loan itself is the rate it started with.
+ *   tenure → EMI unchanged, the loan runs longer or shorter
+ *   emi    → EMI recomputed over the remaining original tenure
+ *   A change dated before the first EMI or after the last one has no effect.
+ * Each row carries the annual rate that applied to it.
  */
-export function buildSchedule({ principal, annualRate, tenureMonths, startMonth, emiAmount, prepayments = [] }) {
+export function buildSchedule({ principal, annualRate, tenureMonths, startMonth, emiAmount, prepayments = [], rateChanges = [] }) {
   const P = Number(principal) || 0;
   const n = Math.max(1, Math.round(Number(tenureMonths) || 1));
-  const r = (Number(annualRate) || 0) / 1200;
+  let rate = Number(annualRate) || 0;
+  let r = rate / 1200;
   let emi = Number(emiAmount) > 0 ? Number(emiAmount) : emiFor(P, annualRate, n);
+  const rateByMonth = {};
+  for (const c of rateChanges || []) {
+    const next = Number(c?.annualRate);
+    if (!c || !c.month || !Number.isFinite(next) || next < 0) continue;
+    rateByMonth[c.month] = { annualRate: next, mode: c.mode === 'emi' ? 'emi' : 'tenure' };
+  }
   const preByMonth = {};
   for (const p of prepayments) {
     if (!p || !p.month || !(Number(p.amount) > 0)) continue;
@@ -55,6 +69,13 @@ export function buildSchedule({ principal, annualRate, tenureMonths, startMonth,
 
   while (balance > 0.5 && idx < hardCap) {
     const opening = balance;
+    const change = rateByMonth[month];
+    if (change) {
+      rate = change.annualRate;
+      r = rate / 1200;
+      // This month's EMI is one of the remaining ones
+      if (change.mode === 'emi') emi = emiFor(opening, rate, Math.max(1, n - idx));
+    }
     const interest = opening * r;
     let principalPaid = Math.min(opening, Math.max(0, emi - interest));
     if (emi <= interest && r > 0) principalPaid = Math.min(opening, 1); // guard against non-amortising EMI
@@ -67,12 +88,13 @@ export function buildSchedule({ principal, annualRate, tenureMonths, startMonth,
       closing -= applied;
       if (p.mode === 'emi' && closing > 0.5) {
         const remaining = Math.max(1, n - (idx + 1));
-        emi = emiFor(closing, annualRate, remaining);
+        emi = emiFor(closing, rate, remaining);
       }
     }
 
     rows.push({
       month,
+      rate,
       opening: round2(opening),
       emi: round2(Math.min(emi, opening + interest)),
       interest: round2(interest),
@@ -95,7 +117,7 @@ function round2(v) { return Math.round(v * 100) / 100; }
 export function loanSnapshot(loan, asOfMonth = currentMonth()) {
   const schedule = buildSchedule(loan);
   if (schedule.length === 0) {
-    return { schedule, emi: 0, totalInterest: 0, payoffMonth: loan.startMonth, monthsTotal: 0, paidMonths: 0, outstanding: 0, interestPaid: 0, principalPaid: 0, monthsLeft: 0, progressPct: 100 };
+    return { schedule, emi: 0, currentRate: Number(loan.annualRate) || 0, emiCoversInterest: true, totalInterest: 0, payoffMonth: loan.startMonth, monthsTotal: 0, paidMonths: 0, outstanding: 0, interestPaid: 0, principalPaid: 0, monthsLeft: 0, progressPct: 100 };
   }
   const paidMonths = Math.max(0, Math.min(schedule.length, diffMonths(loan.startMonth, asOfMonth) + 1));
   const paid = schedule.slice(0, paidMonths);
@@ -104,9 +126,16 @@ export function loanSnapshot(loan, asOfMonth = currentMonth()) {
   const totalInterest = schedule.reduce((s, x) => s + x.interest, 0);
   const outstanding = paidMonths > 0 ? paid[paid.length - 1].closing : Number(loan.principal);
   const monthsLeft = Math.max(0, schedule.length - paidMonths);
+  // The row for asOfMonth: the first one before the loan starts, the last one after it has closed
+  const now = schedule[Math.max(0, paidMonths - 1)];
   return {
     schedule,
-    emi: schedule[0].emi,
+    // What is due this month and at what rate. An EMI-reducing prepayment or a
+    // rate change makes these differ from the first row.
+    emi: now.emi,
+    currentRate: now.rate,
+    // False when a rate rise has left the EMI at or below the month's interest, so the balance barely moves
+    emiCoversInterest: !(now.rate > 0 && now.emi <= now.interest),
     totalInterest: round2(totalInterest),
     payoffMonth: schedule[schedule.length - 1].month,
     monthsTotal: schedule.length,
