@@ -1,5 +1,5 @@
 import React, { useEffect, useState, Suspense, lazy, useRef, useMemo } from 'react';
-import { useSelector, useDispatch } from 'react-redux';
+import { useSelector, useDispatch, useStore } from 'react-redux';
 import { Button, Spin, App as AntApp } from 'antd';
 import { PlusOutlined, LoadingOutlined } from '@ant-design/icons';
 import Sidebar from './components/layout/Sidebar';
@@ -51,6 +51,7 @@ const PAGE_KEYS = new Set(PAGES.map(p => p.key));
 
 export default function App() {
   const dispatch    = useDispatch();
+  const store       = useStore();
   const { message } = AntApp.useApp();
   const currentPage = useSelector(state => state.expenses.currentPage);
   const loading     = useSelector(state => state.expenses.loading);
@@ -108,11 +109,15 @@ export default function App() {
     return () => window.removeEventListener('hashchange', handleHashChange);
   }, [dispatch]);
 
+  // Only for the page the store holds now. On first load this effect still has
+  // the saved page while the address has just set another; writing the saved one
+  // back would undo the link (in development, where effects run twice, it did).
   useEffect(() => {
+    if (store.getState().expenses.currentPage !== currentPage) return;
     if (currentPage && window.location.hash !== `#/${currentPage}`) {
       window.location.hash = `/${currentPage}`;
     }
-  }, [currentPage]);
+  }, [currentPage, store]);
 
   // Toasts for epic outcomes
   useEffect(() => {
