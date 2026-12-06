@@ -19,9 +19,30 @@ export async function deviceCanRegister() {
   } catch { return false; }
 }
 
+const REMEMBER_KEY = 'finance-tracker.passkey.v1';
+
+/**
+ * Whether this browser last saw a device registered on the account. The unlock
+ * dialog offers the fingerprint button from this at once, without waiting for
+ * the list, and keeps it when the list cannot be loaded. Only a hint for what
+ * to show: the server decides whether a device may unlock.
+ */
+export function passkeysRemembered() {
+  try { return window.localStorage.getItem(REMEMBER_KEY) === '1'; } catch { return false; }
+}
+
+function remember(count) {
+  try {
+    if (count > 0) window.localStorage.setItem(REMEMBER_KEY, '1');
+    else window.localStorage.removeItem(REMEMBER_KEY);
+  } catch { /* storage unavailable: the dialog asks the server each time */ }
+}
+
 /** The devices registered on the account: { available, passkeys }. */
 export async function listPasskeys() {
-  return (await apiFetch('/api/privacy/passkeys')).body;
+  const { body } = await apiFetch('/api/privacy/passkeys');
+  remember(body?.passkeys?.length || 0);
+  return body;
 }
 
 /** Registers the device in hand. Resolves to { id, name }. */
@@ -29,13 +50,19 @@ export async function registerThisDevice(name) {
   const { startRegistration } = await lib();
   const { body: optionsJSON } = await apiFetch('/api/privacy/passkeys/register-options', { method: 'POST' });
   const response = await startRegistration({ optionsJSON });
-  return (await apiFetch('/api/privacy/passkeys/register', { method: 'POST', body: JSON.stringify({ response, name }) })).body;
+  const { body } = await apiFetch('/api/privacy/passkeys/register', { method: 'POST', body: JSON.stringify({ response, name }) });
+  remember(1);
+  return body;
 }
 
 /** Asks the device and trades its answer for an unlock grant: { token, expiresAt }. */
 export async function unlockWithPasskey() {
   const { startAuthentication } = await lib();
-  const { body: optionsJSON } = await apiFetch('/api/privacy/passkeys/unlock-options', { method: 'POST' });
+  const { body: optionsJSON } = await apiFetch('/api/privacy/passkeys/unlock-options', { method: 'POST' }).catch(err => {
+    // 404: no device is registered any more (removed on another device)
+    if (err.status === 404) remember(0);
+    throw err;
+  });
   const response = await startAuthentication({ optionsJSON });
   return (await apiFetch('/api/privacy/passkeys/unlock', { method: 'POST', body: JSON.stringify({ response }) })).body;
 }

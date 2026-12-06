@@ -3,7 +3,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { Modal, Input, Button, Alert } from 'antd';
 import { UnlockOutlined, ScanOutlined } from '@ant-design/icons';
 import { setUnlockPromptOpen, setCurrentPage } from '../features/expenses/expensesSlice';
-import { passkeysSupported, listPasskeys, unlockWithPasskey, passkeyErrorText } from '../lib/passkeyClient';
+import { passkeysSupported, passkeysRemembered, listPasskeys, unlockWithPasskey, passkeyErrorText } from '../lib/passkeyClient';
 
 const minutesLeft = (retryAt, now) => Math.max(1, Math.ceil((retryAt - now) / 60000));
 
@@ -29,13 +29,22 @@ export default function UnlockDialog() {
   useEffect(() => { if (open) setPin(''); }, [open]);
 
   // Whether to offer the passkey button: the account has a registered device
-  // and this browser can talk to one. Asked each time the dialog opens.
+  // and this browser can talk to one. The button shows at once when this
+  // browser has seen a registered device before; the list, asked each time the
+  // dialog opens, then confirms or corrects that. A list that is slow or cannot
+  // be loaded (the database may be waking up) must not take the button away.
   const [passkey, setPasskey] = useState({ offered: false, busy: false, error: null });
   useEffect(() => {
     if (!open || !hasPin || disabled) return undefined;
     let live = true;
-    Promise.all([passkeysSupported(), listPasskeys().catch(() => ({ passkeys: [] }))])
-      .then(([supported, list]) => { if (live) setPasskey({ offered: supported && list.passkeys.length > 0, busy: false, error: null }); });
+    passkeysSupported().then(supported => {
+      if (!live) return;
+      if (!supported) { setPasskey({ offered: false, busy: false, error: null }); return; }
+      setPasskey({ offered: passkeysRemembered(), busy: false, error: null });
+      listPasskeys()
+        .then(list => { if (live) setPasskey(p => ({ ...p, offered: list.passkeys.length > 0 })); })
+        .catch(() => { /* keep what this browser remembers */ });
+    });
     return () => { live = false; };
   }, [open, hasPin, disabled]);
 
@@ -46,7 +55,8 @@ export default function UnlockDialog() {
         setPasskey(p => ({ ...p, busy: false }));
         dispatch({ type: 'expenses/unlockGranted', payload: grant });
       })
-      .catch(err => setPasskey(p => ({ ...p, busy: false, error: passkeyErrorText(err) })));
+      // 404: the last device was removed elsewhere, so stop offering the button
+      .catch(err => setPasskey(p => ({ offered: p.offered && err.status !== 404, busy: false, error: passkeyErrorText(err) })));
   };
 
   // Clear the PIN after a failed attempt so the next guess starts empty.
