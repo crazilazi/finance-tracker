@@ -54,6 +54,15 @@ export const consumePasskeyChallenge = wrap(mssqlProvider.consumePasskeyChalleng
 export const addPasskey = wrap(mssqlProvider.addPasskey);
 export const touchPasskey = wrap(mssqlProvider.touchPasskey);
 export const deletePasskey = wrap(mssqlProvider.deletePasskey);
+export const listPushSubscriptions = wrap(mssqlProvider.listPushSubscriptions);
+export const savePushSubscription = wrap(mssqlProvider.savePushSubscription);
+export const deletePushSubscription = wrap(mssqlProvider.deletePushSubscription);
+export const getPushTargets = wrap(mssqlProvider.getPushTargets);
+export const getPushUsers = wrap(mssqlProvider.getPushUsers);
+export const recordPushResults = wrap(mssqlProvider.recordPushResults);
+export const getPushSentKeys = wrap(mssqlProvider.getPushSentKeys);
+export const addPushSentKeys = wrap(mssqlProvider.addPushSentKeys);
+export const pushFingerprint = mssqlProvider.pushFingerprint;
 export const lockPinAttempts = wrap(mssqlProvider.lockPinAttempts);
 export const resetPinAttempts = wrap(mssqlProvider.resetPinAttempts);
 

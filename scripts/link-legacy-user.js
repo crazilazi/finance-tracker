@@ -103,6 +103,10 @@ async function run() {
         IF OBJECT_ID('UnlockAttempts') IS NOT NULL DELETE FROM UnlockAttempts WHERE user_id = @id;
         IF OBJECT_ID('RevokedUnlockGrants') IS NOT NULL DELETE FROM RevokedUnlockGrants WHERE user_id = @id;
         IF OBJECT_ID('RevokedSessions') IS NOT NULL DELETE FROM RevokedSessions WHERE user_id = @id;
+        IF OBJECT_ID('UnlockPasskeys') IS NOT NULL DELETE FROM UnlockPasskeys WHERE user_id = @id;
+        IF OBJECT_ID('UnlockChallenges') IS NOT NULL DELETE FROM UnlockChallenges WHERE user_id = @id;
+        IF OBJECT_ID('PushSubscriptions') IS NOT NULL DELETE FROM PushSubscriptions WHERE user_id = @id;
+        IF OBJECT_ID('PushSent') IS NOT NULL DELETE FROM PushSent WHERE user_id = @id;
         DELETE FROM UserSettings WHERE user_id = @id;
         DELETE FROM Users WHERE id = @id;
       `);

@@ -1,0 +1,70 @@
+# Once a day, asks the app to send today's reminders as push notifications.
+# The app does the work (POST /api/cron/reminders); this only knocks.
+#
+# Off until two repository secrets exist (Settings > Secrets and variables > Actions):
+#   REMINDERS_URL   the full address, https://<your app>/api/cron/reminders
+#   CRON_SECRET     the same value as the app's CRON_SECRET setting
+#
+# Things to know about GitHub's schedule:
+#   - It runs from the default branch only, in UTC, and can start late when
+#     GitHub is busy (the start of an hour is the busiest, hence minute 37).
+#   - In a public repository GitHub switches a schedule off after 60 days
+#     without repository activity, and says so by email. Re-enable it on the
+#     Actions tab.
+# Each run wakes the database if it is asleep, so it counts against an Azure
+# SQL free allowance. See "Push reminders" in the README before changing the time
+# or adding runs.
+
+name: Reminders
+
+on:
+  schedule:
+    - cron: '37 2 * * *' # 08:07 in India
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: reminders
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Ask the app to send today's reminders
+        env:
+          REMINDERS_URL: ${{ secrets.REMINDERS_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$REMINDERS_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "REMINDERS_URL and CRON_SECRET are not both set as repository secrets: nothing to do."
+            exit 0
+          fi
+          # The log of a public repository is public: print the status code only,
+          # never the reply or curl's own messages (they can name the address).
+          # The app and the database may both be asleep, so allow each try 200 s
+          # and try again after a timeout, a 408, a 429 or a 5xx reply.
+          status=000
+          for attempt in 1 2 3 4; do
+            status=$(curl --silent --output /dev/null --write-out '%{http_code}' \
+              --request POST --max-time 200 \
+              --header "Authorization: Bearer $CRON_SECRET" "$REMINDERS_URL") || true
+            case "$status" in
+              000|408|429|5??) ;;
+              *) break ;;
+            esac
+            if [ "$attempt" -lt 4 ]; then
+              echo "Attempt $attempt: status $status. Trying again in ${RETRY_WAIT:-30} s."
+              sleep "${RETRY_WAIT:-30}"
+            fi
+          done
+          echo "The app answered with status $status (000 means no answer)."
+          case "$status" in
+            200) ;;
+            401) echo "::error::The app refused the secret: CRON_SECRET here and in the app settings differ."; exit 1 ;;
+            404) echo "::error::Not found: check REMINDERS_URL, and that the app has a CRON_SECRET of at least 32 characters."; exit 1 ;;
+            409) echo "::error::The app is not ready to send: its VAPID keys are missing, or migration 014 has not run."; exit 1 ;;
+            *) echo "::error::The reminders could not be sent."; exit 1 ;;
+          esac

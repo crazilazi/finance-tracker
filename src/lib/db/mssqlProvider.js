@@ -1265,6 +1265,154 @@ export async function deletePasskey(config, id, userId) {
   return { deleted: true };
 }
 
+// ---- Push reminders (migration 014) --------------------------------------------
+//
+// PushSubscriptions: the devices that asked for notifications.
+// PushSent: which reminders were announced already (see utils/reminderDigest.mjs).
+
+let pushTablesSeen = false;
+async function hasPushTables(pool) {
+  if (pushTablesSeen) return true;
+  const res = await pool.request().query(`SELECT OBJECT_ID('PushSubscriptions', 'U') AS subscriptions, OBJECT_ID('PushSent', 'U') AS sent`);
+  pushTablesSeen = !!res.recordset[0]?.subscriptions && !!res.recordset[0]?.sent;
+  return pushTablesSeen;
+}
+const PUSH_MISSING = 'Push reminders need a database update that has not been applied yet (migration 014). Run node scripts/migrate-to-sql.js.';
+const endpointHash = (endpoint) => crypto.createHash('sha256').update(String(endpoint)).digest();
+/** Lets a browser recognise its own row without the endpoint being sent back to it. */
+export const pushFingerprint = (endpoint) => endpointHash(endpoint).toString('hex').slice(0, 16);
+
+/** What the Settings tab lists: { available, subscriptions: [{ id, name, created_at, last_sent_at, fingerprint }] }. Never endpoints or keys. */
+export async function listPushSubscriptions(config, userId) {
+  const pool = await getPool(config);
+  if (!(await hasPushTables(pool))) return { available: false, subscriptions: [] };
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('SELECT id, name, created_at, last_sent_at, endpoint_hash FROM PushSubscriptions WHERE user_id = @userId ORDER BY created_at');
+  return {
+    available: true,
+    subscriptions: res.recordset.map(r => ({
+      id: r.id, name: r.name, created_at: r.created_at, last_sent_at: r.last_sent_at,
+      fingerprint: Buffer.from(r.endpoint_hash).toString('hex').slice(0, 16),
+    })),
+  };
+}
+
+/**
+ * Stores a device's subscription. A device that subscribes again (the browser
+ * renewed its keys, or another account signed in on it) replaces its row, so
+ * one device is never notified twice or for two accounts.
+ */
+export async function savePushSubscription(config, userId, { endpoint, p256dh, auth, name }, maxPerUser = 10) {
+  const pool = await getPool(config);
+  if (!(await hasPushTables(pool))) throw httpError(409, PUSH_MISSING);
+  const hash = endpointHash(endpoint);
+  return withTransaction(pool, async (tx) => {
+    const look = new mssql.Request(tx);
+    look.input('userId', mssql.UniqueIdentifier, userId);
+    look.input('hash', mssql.Binary(32), hash);
+    const found = (await look.query(`
+      SELECT (SELECT COUNT(*) FROM PushSubscriptions WITH (UPDLOCK, HOLDLOCK) WHERE user_id = @userId) AS mine,
+             (SELECT TOP 1 id FROM PushSubscriptions WITH (UPDLOCK, HOLDLOCK) WHERE endpoint_hash = @hash) AS existing
+    `)).recordset[0];
+
+    const req = new mssql.Request(tx);
+    req.input('userId', mssql.UniqueIdentifier, userId);
+    req.input('endpoint', mssql.NVarChar(2000), endpoint);
+    req.input('hash', mssql.Binary(32), hash);
+    req.input('p256dh', mssql.VarChar(200), p256dh);
+    req.input('auth', mssql.VarChar(100), auth);
+    req.input('name', mssql.NVarChar(100), name);
+    if (found.existing) {
+      req.input('id', mssql.UniqueIdentifier, found.existing);
+      await req.query('UPDATE PushSubscriptions SET user_id = @userId, endpoint = @endpoint, p256dh = @p256dh, auth = @auth, name = @name WHERE id = @id');
+      return { id: found.existing, name, replaced: true };
+    }
+    if (found.mine >= maxPerUser) throw httpError(409, `At most ${maxPerUser} devices can get reminders. Remove one first.`);
+    const id = crypto.randomUUID();
+    req.input('id', mssql.UniqueIdentifier, id);
+    await req.query(`
+      INSERT INTO PushSubscriptions (id, user_id, endpoint, endpoint_hash, p256dh, auth, name)
+      VALUES (@id, @userId, @endpoint, @hash, @p256dh, @auth, @name)
+    `);
+    return { id, name, replaced: false };
+  });
+}
+
+export async function deletePushSubscription(config, id, userId) {
+  const pool = await getPool(config);
+  if (!(await hasPushTables(pool))) throw httpError(409, PUSH_MISSING);
+  const req = pool.request();
+  req.input('id', mssql.UniqueIdentifier, id);
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('DELETE FROM PushSubscriptions WHERE id = @id AND user_id = @userId');
+  if (res.rowsAffected[0] === 0) throw httpError(404, 'That device is not in the list.');
+  return { deleted: true };
+}
+
+/** What sending needs, for one user: [{ id, name, endpoint, p256dh, auth }]. Server side only. */
+export async function getPushTargets(config, userId) {
+  const pool = await getPool(config);
+  if (!(await hasPushTables(pool))) return [];
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  const res = await req.query('SELECT id, name, endpoint, p256dh, auth FROM PushSubscriptions WHERE user_id = @userId ORDER BY created_at');
+  return res.recordset;
+}
+
+/** Everyone with at least one device to notify: [{ userId, oauthProvider, oauthId }]. null when migration 014 has not run. */
+export async function getPushUsers(config) {
+  const pool = await getPool(config);
+  if (!(await hasPushTables(pool))) return null;
+  const res = await pool.request().query(`
+    SELECT u.id AS userId, u.oauth_provider AS oauthProvider, u.oauth_id AS oauthId
+    FROM Users u WHERE EXISTS (SELECT 1 FROM PushSubscriptions p WHERE p.user_id = u.id)
+  `);
+  return res.recordset;
+}
+
+/** After a send: note the devices a push service accepted a message for, and drop the ones it says are gone. */
+export async function recordPushResults(config, userId, { deliveredIds = [], goneIds = [] }) {
+  if (deliveredIds.length === 0 && goneIds.length === 0) return;
+  const pool = await getPool(config);
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('delivered', mssql.NVarChar(mssql.MAX), JSON.stringify(deliveredIds));
+  req.input('gone', mssql.NVarChar(mssql.MAX), JSON.stringify(goneIds));
+  await req.query(`
+    UPDATE PushSubscriptions SET last_sent_at = SYSUTCDATETIME()
+    WHERE user_id = @userId AND id IN (SELECT TRY_CAST(value AS UNIQUEIDENTIFIER) FROM OPENJSON(@delivered));
+    DELETE FROM PushSubscriptions
+    WHERE user_id = @userId AND id IN (SELECT TRY_CAST(value AS UNIQUEIDENTIFIER) FROM OPENJSON(@gone));
+  `);
+}
+
+/** Of these reminder keys, the ones already announced to this user, as a Set. */
+export async function getPushSentKeys(config, userId, keys) {
+  if (keys.length === 0) return new Set();
+  const pool = await getPool(config);
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('keys', mssql.NVarChar(mssql.MAX), JSON.stringify(keys));
+  const res = await req.query('SELECT event_key FROM PushSent WHERE user_id = @userId AND event_key IN (SELECT value FROM OPENJSON(@keys))');
+  return new Set(res.recordset.map(r => r.event_key));
+}
+
+/** Records reminders as announced, and forgets the ones announced more than 400 days ago. */
+export async function addPushSentKeys(config, userId, keys) {
+  if (keys.length === 0) return;
+  const pool = await getPool(config);
+  const req = pool.request();
+  req.input('userId', mssql.UniqueIdentifier, userId);
+  req.input('keys', mssql.NVarChar(mssql.MAX), JSON.stringify(keys));
+  await req.query(`
+    INSERT INTO PushSent (user_id, event_key)
+    SELECT DISTINCT @userId, k.value FROM OPENJSON(@keys) k
+    WHERE NOT EXISTS (SELECT 1 FROM PushSent s WITH (UPDLOCK, HOLDLOCK) WHERE s.user_id = @userId AND s.event_key = k.value);
+    DELETE FROM PushSent WHERE user_id = @userId AND sent_at < DATEADD(DAY, -400, SYSUTCDATETIME());
+  `);
+}
+
 // ---- Unlock-grant revocation (see src/lib/unlockGrants.js) --------------------
 
 export async function isUnlockGrantRevoked(config, jti) {

@@ -6,6 +6,7 @@ import { selectCan, setUnlockPromptOpen } from '../../expenses/expensesSlice';
 import { apiFetch } from '../../../lib/apiClient';
 import { backupFileName } from '../../../utils/backupFormat.mjs';
 import PasskeysCard from './PasskeysCard';
+import PushCard from './PushCard';
 
 const MODE_HELP = {
   hidden: 'Every amount is removed before it leaves the server. Charts keep their shape, numbers show as ₹•••••.',
@@ -180,6 +181,8 @@ export default function SettingsTab() {
       </Card>
 
       <PasskeysCard />
+
+      <PushCard />
 
       <Card title="🛡️ Sessions" className="bg-dark-card border-dark-border text-white shadow-xl">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
