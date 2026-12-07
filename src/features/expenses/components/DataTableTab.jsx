@@ -107,9 +107,14 @@ export default function DataTableTab({ onEdit, onCopyTemplate, onScanMissing }) 
   const isDragging = React.useRef(false);
   const dragStart = React.useRef({ x: 0, y: 0, left: 0, top: 0 });
 
-  useEffect(() => {
-    if (selectedRowKeys.length === 0) setDragPos(null);
-  }, [selectedRowKeys.length]);
+  // The bar goes back to its default place once nothing is selected. Adjusted
+  // during render (not in an effect) when the selection becomes empty.
+  const hasSelection = selectedRowKeys.length > 0;
+  const [hadSelection, setHadSelection] = useState(hasSelection);
+  if (hasSelection !== hadSelection) {
+    setHadSelection(hasSelection);
+    if (!hasSelection) setDragPos(null);
+  }
 
   const onDragStart = (e) => {
     const el = dragRef.current;

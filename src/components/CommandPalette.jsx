@@ -13,12 +13,15 @@ export default function CommandPalette({ open, onClose, actions, isDark = true }
   const inputRef = useRef(null);
   const listRef = useRef(null);
 
+  // Start empty each time the palette opens. Adjusted during render (not in
+  // an effect) when `open` changes; the effect only moves the focus.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) { setText(''); setIndex(0); }
+  }
   useEffect(() => {
-    if (open) {
-      setText('');
-      setIndex(0);
-      setTimeout(() => inputRef.current?.focus?.(), 30);
-    }
+    if (open) setTimeout(() => inputRef.current?.focus?.(), 30);
   }, [open]);
 
   const filtered = useMemo(() => {
@@ -39,8 +42,6 @@ export default function CommandPalette({ open, onClose, actions, isDark = true }
       .slice(0, 14)
       .map(x => x.a);
   }, [text, actions]);
-
-  useEffect(() => { setIndex(0); }, [text]);
 
   useEffect(() => {
     const el = listRef.current?.children?.[index];
@@ -67,8 +68,6 @@ export default function CommandPalette({ open, onClose, actions, isDark = true }
   const text1 = isDark ? '#f3f4f6' : '#111827';
   const hover = isDark ? 'rgba(99,102,241,0.18)' : 'rgba(99,102,241,0.10)';
 
-  let lastGroup = null;
-
   return (
     <Modal
       open={open}
@@ -88,7 +87,7 @@ export default function CommandPalette({ open, onClose, actions, isDark = true }
           prefix={<SearchOutlined style={{ color: muted }} />}
           placeholder="Type a command or page…  (↑↓ to move, Enter to run)"
           value={text}
-          onChange={e => setText(e.target.value)}
+          onChange={e => { setText(e.target.value); setIndex(0); }}
           onKeyDown={onKeyDown}
           style={{ color: text1, background: 'transparent' }}
         />
@@ -99,8 +98,8 @@ export default function CommandPalette({ open, onClose, actions, isDark = true }
           <div style={{ padding: 24, textAlign: 'center', color: muted, fontSize: 13 }}>No matching commands.</div>
         )}
         {filtered.map((a, i) => {
-          const showGroup = a.group && a.group !== lastGroup && !text.trim();
-          lastGroup = a.group;
+          // A heading above the first action of each group, while nothing is typed
+          const showGroup = a.group && a.group !== filtered[i - 1]?.group && !text.trim();
           return (
             <React.Fragment key={a.id}>
               {showGroup && (

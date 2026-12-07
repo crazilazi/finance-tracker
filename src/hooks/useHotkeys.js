@@ -21,7 +21,11 @@ function isTypingTarget(target) {
 export default function useHotkeys({ onPalette, onNew, onSearch, onUndo, onGoto, enabled = true }) {
   const pendingG = useRef(0);
   const handlers = useRef({});
-  handlers.current = { onPalette, onNew, onSearch, onUndo, onGoto };
+  // Keep the latest callbacks at hand without re-attaching the listener.
+  // Runs after every render, and before the effect below on the first one.
+  useEffect(() => {
+    handlers.current = { onPalette, onNew, onSearch, onUndo, onGoto };
+  });
 
   useEffect(() => {
     if (!enabled) return undefined;
