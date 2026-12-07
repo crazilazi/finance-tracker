@@ -1,0 +1,68 @@
+# Runs on every pull request to develop: the same install, lint, build and
+# tests the deploy workflow runs, so a problem shows up on the pull request
+# instead of in the deploy that follows the merge.
+#
+# It uses no secret and deploys nothing. The token is read-only, which is also
+# all a pull request from a fork would get.
+#
+# To make a merge wait for it, require the "Lint, build and test" check in the
+# repository's branch protection for develop (Settings > Branches). Without
+# that it only reports.
+
+name: Pull request checks
+
+on:
+  pull_request:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run for the older one
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint, build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Keep the version the same as in develop_tracker.yml
+      - name: Set up Node.js version
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+
+      - name: Install
+        # Reproducible install from package-lock.json (fails if the lock is out of date)
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Tests
+        run: npm test
+
+      - name: The build produced the service worker
+        # The PWA plugin only works with the webpack build; when it does not
+        # run, the build still succeeds and the app silently ships without a
+        # service worker (no offline shell, no push reminders).
+        run: |
+          test -s public/sw.js || { echo "::error::public/sw.js is missing: the build made no service worker."; exit 1; }
+          worker=$(ls public/worker-*.js 2>/dev/null | head -n 1)
+          [ -n "$worker" ] || { echo "::error::public/worker-*.js is missing: the push notification code was not built."; exit 1; }
+          grep -q "$(basename "$worker")" public/sw.js || { echo "::error::public/sw.js does not load $(basename "$worker")."; exit 1; }
+          echo "Service worker built: sw.js loads $(basename "$worker")."
