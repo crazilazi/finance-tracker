@@ -19,7 +19,10 @@ export default async function handler(req, res) {
 
   try {
     const sessionVersion = await dbProvider.bumpSessionVersion(dbConfig, ctx.user.user_id);
-    const token = signSession({ user_id: ctx.user.user_id, username: ctx.user.username, email: ctx.user.email, sessionVersion });
+    const token = signSession({
+      user_id: ctx.user.user_id, username: ctx.user.username, email: ctx.user.email,
+      sessionVersion, secondStep: ctx.user.ss === 1,
+    });
     res.setHeader('Set-Cookie', serializeCookie(SESSION_COOKIE, token, { maxAge: SESSION_MAX_AGE, req }));
     res.status(200).json({ success: true });
   } catch (err) {

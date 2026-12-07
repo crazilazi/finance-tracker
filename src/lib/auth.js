@@ -1,26 +1,30 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
+import { SESSION_MAX_AGE } from '../utils/secondStep.mjs';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 
 export const SESSION_COOKIE = 'auth_session';
 export const OAUTH_STATE_COOKIE = 'oauth_state';
 export const OAUTH_PKCE_COOKIE = 'oauth_pkce';
-export const SESSION_MAX_AGE = 86400; // 1 day, matches the JWT expiry
+// 30 days, for the cookie and for the token inside it
+export { SESSION_MAX_AGE };
 
 /**
  * Signs a session cookie. Every session gets its own id (jti), so Log out can
  * revoke exactly that session, and carries the user's session version (sv),
  * so "Sign out other devices" can end all older sessions at once.
+ * secondStep marks a session that passed the second sign-in step (ss: 1, see
+ * utils/secondStep.mjs); without the mark an account with a PIN is served nothing.
  */
-export function signSession({ user_id, username, email, sessionVersion = 0 }) {
+export function signSession({ user_id, username, email, sessionVersion = 0, secondStep = false }) {
   if (!JWT_SECRET) {
     throw new Error('JWT_SECRET is not configured.');
   }
   return jwt.sign(
-    { user_id, username, email, sv: Number(sessionVersion) || 0 },
+    { user_id, username, email, sv: Number(sessionVersion) || 0, ...(secondStep ? { ss: 1 } : {}) },
     JWT_SECRET,
-    { expiresIn: '1d', jwtid: crypto.randomUUID() }
+    { expiresIn: SESSION_MAX_AGE, jwtid: crypto.randomUUID() }
   );
 }
 

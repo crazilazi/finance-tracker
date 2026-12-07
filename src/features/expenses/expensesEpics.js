@@ -38,6 +38,8 @@ import { stripAmountTerms } from '../../utils/smartQuery';
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 function failure(err) {
+  // Signed in, but the second sign-in step is owed: apiFetch has told the app, which shows that screen
+  if (err && err.status === 401 && err.secondStep) return EMPTY;
   if (err && err.status === 401 && !err.auth) return of(logoutUser());
   if (err && err.status === 423) {
     return of(setLastError(err.message), setUnlockPromptOpen(true), ...(err.mode ? [syncMode(err.mode)] : []));
@@ -590,6 +592,13 @@ export const checkAuthSessionEpic = (action$) =>
               { type: 'expenses/fetchGoals' },
               { type: 'expenses/fetchLoans' },
               { type: 'expenses/fetchReminders' }
+            );
+          }
+          if (data.secondStep) {
+            // GitHub sign-in is done; the PIN or a registered device is still to be asked
+            return of(
+              setUser({ authenticated: false, username: data.secondStep.username, email: null, secondStep: { passkey: data.secondStep.passkey } }),
+              setLoading(false)
             );
           }
           return of(setUser({ authenticated: false, username: null, email: null }), setLoading(false));
