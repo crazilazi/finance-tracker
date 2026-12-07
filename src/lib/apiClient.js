@@ -23,10 +23,25 @@ function watchSlow() {
   };
 }
 
+/** Sent when the server says the session still owes the second sign-in step. */
+export const SECOND_STEP_EVENT = 'app:second-step';
+let secondStepAnnouncedAt = 0;
+
+/**
+ * The server can start asking for the second step while the app is open (a
+ * PIN was set on another device). Whichever request finds out says so here,
+ * and the app then shows that screen; once is enough for a burst of requests.
+ */
+function announceSecondStep() {
+  if (typeof window === 'undefined' || Date.now() - secondStepAnnouncedAt < 2000) return;
+  secondStepAnnouncedAt = Date.now();
+  window.dispatchEvent(new Event(SECOND_STEP_EVENT));
+}
+
 /**
  * fetch() wrapper shared by the epics and any component that talks to the
  * API directly: JSON in/out, attaches the per-tab unlock grant, surfaces the
- * server's X-Privacy-Mode, 401 → Error{status:401}, other non-2xx → Error
+ * server's X-Privacy-Mode, 401 → Error{status:401, secondStep, signedOut}, other non-2xx → Error
  * with the server message. Resolves to { body, mode }.
  */
 export async function apiFetch(url, options = {}) {
@@ -49,7 +64,17 @@ export async function apiFetch(url, options = {}) {
   let body = null;
   try { body = await res.json(); } catch { /* empty body */ }
   const mode = res.headers.get('X-Privacy-Mode') || null;
-  if (res.status === 401) { const e = new Error(body?.error || '401'); e.status = 401; e.auth = url.startsWith('/api/privacy'); throw e; }
+  if (res.status === 401) {
+    const e = new Error(body?.error || '401');
+    e.status = 401;
+    e.auth = url.startsWith('/api/privacy');
+    // The session is fine but still owes the second sign-in step
+    e.secondStep = !!body?.secondStep;
+    // There is no session any more (as opposed to a wrong PIN, which is a 401 too)
+    e.signedOut = !!body?.signedOut;
+    if (e.secondStep) announceSecondStep();
+    throw e;
+  }
   if (!res.ok) { const e = new Error(body?.error || `Request failed (${res.status})`); e.status = res.status; e.mode = mode; e.retryAt = body?.retryAt || null; throw e; }
   return { body, mode };
 }

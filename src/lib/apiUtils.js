@@ -26,13 +26,21 @@ export function methodNotAllowed(res, allowed) {
  * Resolves to { user, settings } for a valid, current session, or writes a 401
  * (clearing the cookie) and resolves to null. See lib/session.js for what
  * "valid" means. settings are the raw saved settings (use withDefaults).
+ *
+ * A session still waiting for the second sign-in step is refused too, with
+ * `secondStep: true` and its cookie kept, so the app can ask for that step.
+ * Only the routes that carry out the step pass allowPending.
  */
-export async function requireSession(req, res) {
+export async function requireSession(req, res, { allowPending = false } = {}) {
   try {
-    const result = await authenticate(req);
+    const result = await authenticate(req, { allowPending });
     if (result.error) {
+      if (result.reason === 'second-step') {
+        res.status(401).json({ error: 'Finish signing in first.', secondStep: true });
+        return null;
+      }
       clearSessionCookie(req, res);
-      res.status(401).json({ error: 'Unauthorized' });
+      res.status(401).json({ error: 'Unauthorized', signedOut: true });
       return null;
     }
     return result;

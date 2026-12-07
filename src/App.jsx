@@ -29,7 +29,9 @@ import CopyMonthModal from './features/expenses/components/CopyMonthModal';
 import MissingScannerModal from './features/expenses/components/MissingScannerModal';
 import Login from './components/Login';
 import ConnectionProblem from './components/ConnectionProblem';
-import { SLOW_REQUESTS_EVENT } from './lib/apiClient';
+import SecondStep from './components/SecondStep';
+import { setUnlockToken } from './lib/unlockStorage';
+import { SLOW_REQUESTS_EVENT, SECOND_STEP_EVENT } from './lib/apiClient';
 import { DARK, LIGHT } from './components/ThemeProvider';
 import {
   setCurrentPage, setPaletteOpen, togglePalette, setTheme, setUnlockPromptOpen,
@@ -148,6 +150,14 @@ export default function App() {
     window.addEventListener(SLOW_REQUESTS_EVENT, onSlow);
     return () => { window.removeEventListener(SLOW_REQUESTS_EVENT, onSlow); message.destroy(key); };
   }, [message]);
+
+  // A request was told the second sign-in step is owed (a PIN was set on another
+  // device while this one was open): ask the server, which leads to that screen
+  useEffect(() => {
+    const onSecondStep = () => dispatch({ type: 'expenses/checkAuthSession' });
+    window.addEventListener(SECOND_STEP_EVENT, onSecondStep);
+    return () => window.removeEventListener(SECOND_STEP_EVENT, onSecondStep);
+  }, [dispatch]);
 
   // ── Unlock lifecycle: auto re-lock at expiry, extend while the user is active ──
   useEffect(() => {
@@ -310,6 +320,19 @@ export default function App() {
   if (!user.authenticated) {
     if (user.unreachable) {
       return <ConnectionProblem onRetry={() => { dispatch(setLoading(true)); dispatch({ type: 'expenses/checkAuthSession' }); }} />;
+    }
+    if (user.secondStep) {
+      const recheck = () => { dispatch(setLoading(true)); dispatch({ type: 'expenses/checkAuthSession' }); };
+      return (
+        <SecondStep
+          username={user.username}
+          passkey={user.secondStep.passkey}
+          // The same proof unlocks, so the grant that came with it is kept for this tab
+          onDone={(grant) => { if (grant) setUnlockToken(grant.token, grant.expiresAt); recheck(); }}
+          onSignedOut={recheck}
+          onSignOut={() => dispatch({ type: 'expenses/logout' })}
+        />
+      );
     }
     return <Login />;
   }

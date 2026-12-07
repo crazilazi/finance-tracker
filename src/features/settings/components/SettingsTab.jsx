@@ -143,7 +143,7 @@ export default function SettingsTab() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div>
               <div className="font-semibold text-sm">Unlock PIN {saved.hasPin && <Tag color="green" style={{ marginLeft: 6 }}>set</Tag>}</div>
-              <div className="text-xs text-gray-400">4–8 digits asked for on every unlock. Leave blank to keep the current PIN.</div>
+              <div className="text-xs text-gray-400">4–8 digits, asked for on every unlock and once after each GitHub sign-in. Leave blank to keep the current PIN.</div>
             </div>
             <Space>
               <Input.Password placeholder={saved.hasPin ? 'New PIN' : 'Set a PIN'} value={pin} maxLength={8} inputMode="numeric"

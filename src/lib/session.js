@@ -1,6 +1,7 @@
 import { getSessionUser, serializeCookie, isGithubIdAllowed, SESSION_COOKIE } from './auth';
 import * as dbProvider from './db/dbProvider';
 import { dbConfig } from './db/config';
+import { secondStepPending } from '../utils/secondStep.mjs';
 
 /**
  * Verifies a request's session cookie against the database. A valid signature
@@ -8,11 +9,16 @@ import { dbConfig } from './db/config';
  * match (Sign out other devices bumps it), the session must not have been
  * logged out, and the account must still be allowed to use the app.
  *
- * Resolves to { user, settings } or { error: 401, reason }.
+ * An account with an unlock PIN also needs the second sign-in step: until the
+ * session has passed it (see utils/secondStep.mjs) the answer is
+ * { error: 401, reason: 'second-step' }. The few routes that serve a session
+ * in that state pass allowPending and get it back marked pending: true.
+ *
+ * Resolves to { user, settings, pending } or { error: 401, reason }.
  * One query per request; it also returns the settings that requireContext
  * would otherwise load separately.
  */
-export async function authenticate(req) {
+export async function authenticate(req, { allowPending = false } = {}) {
   const user = getSessionUser(req);
   if (!user || !user.user_id) return { error: 401, reason: 'no-session' };
 
@@ -32,7 +38,10 @@ export async function authenticate(req) {
   }
   if (state.revoked) return { error: 401, reason: 'logged-out' };
 
-  return { user, settings: state.settings };
+  const pending = secondStepPending(user, !!state.settings?.privacy?.unlockPinHash);
+  if (pending && !allowPending) return { error: 401, reason: 'second-step' };
+
+  return { user, settings: state.settings, pending };
 }
 
 /** Drops the session cookie from the browser along with a 401. */
