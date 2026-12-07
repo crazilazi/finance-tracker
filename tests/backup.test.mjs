@@ -454,3 +454,73 @@ test('the confirmation question gives the typed answer, and null when the input 
   // No terminal: a script, a scheduler or a closed pipe
   assert.equal(await ask('Sure? ', Readable.from([]), quiet()), null);
 });
+
+// ── Restoring from inside the app (POST /api/backup/restore) ────────────────────
+
+import { settingsForRestore } from '../src/utils/backupFormat.mjs';
+
+test('the app takes only the privacy choices it knows from a file, each checked', () => {
+  assert.deepEqual(
+    settingsForRestore({ privacy: { defaultMode: 'demo', maskCategoryNames: true, unlockMinutes: 30, demoSeed: 7, unlockPinHash: 'scrypt$x$y', extra: 1 }, other: { a: 1 } }),
+    { privacy: { defaultMode: 'demo', maskCategoryNames: true, unlockMinutes: 30, demoSeed: 7 } }
+  );
+  // Values Settings would refuse are left out, so the account's defaults apply
+  assert.deepEqual(
+    settingsForRestore({ privacy: { defaultMode: 'open', maskCategoryNames: 'yes', unlockMinutes: 100000, demoSeed: -1 } }),
+    { privacy: {} }
+  );
+  assert.deepEqual(settingsForRestore({ privacy: { unlockMinutes: 1.5, demoSeed: '7' } }), { privacy: {} });
+  assert.deepEqual(settingsForRestore({ privacy: 'x' }), { privacy: {} });
+  for (const none of [null, undefined, 'text', 5, []]) assert.equal(settingsForRestore(none), null);
+});
+
+test('a PIN hash put into a file is never taken over', async () => {
+  const doc = fromFile();
+  doc.settings.privacy.unlockPinHash = 'scrypt$from$file';
+  // The account has no PIN: it still has none afterwards
+  const noPin = fakeDb({ countsQueue: [EMPTY, countBackup(doc)], settings: { privacy: { defaultMode: 'real' } } });
+  await restoreBackup(noPin.request, doc, USER);
+  assert.equal('unlockPinHash' in JSON.parse(noPin.calls.find(c => /UPDATE UserSettings/.test(c.sql)).inputs.settings).privacy, false);
+  // The account has one: it keeps its own
+  const withPin = fakeDb({ countsQueue: [EMPTY, countBackup(doc)], settings: { privacy: { unlockPinHash: 'scrypt$current$pin' } } });
+  await restoreBackup(withPin.request, doc, USER);
+  assert.equal(JSON.parse(withPin.calls.find(c => /UPDATE UserSettings/.test(c.sql)).inputs.settings).privacy.unlockPinHash, 'scrypt$current$pin');
+});
+
+test('with cleanSettings only what it returns is written, plus the account\'s PIN', async () => {
+  const doc = fromFile();
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(doc)], settings: { privacy: { unlockPinHash: 'scrypt$current$pin' } } });
+  await restoreBackup(db.request, doc, USER, { cleanSettings: settingsForRestore });
+  const written = JSON.parse(db.calls.find(c => /UPDATE UserSettings/.test(c.sql)).inputs.settings);
+  assert.deepEqual(written, { privacy: { defaultMode: 'hidden', unlockMinutes: 15, demoSeed: 7, unlockPinHash: 'scrypt$current$pin' } });
+});
+
+test('without leave to create tables, archived entries need the archive table to exist', async () => {
+  const doc = fromFile();
+  const missing = fakeDb({ countsQueue: [EMPTY], tables: { importRules: 1, archive: null, rateChanges: 1 } });
+  await assert.rejects(
+    restoreBackup(missing.request, doc, USER, { createArchiveTable: false }),
+    (err) => err.code === 'schema' && /no Expenses_Archive table/.test(err.message)
+  );
+  assert.equal(missing.writes().length, 0);
+
+  // With the table there, nothing is created
+  const present = fakeDb({ countsQueue: [EMPTY, countBackup(doc)] });
+  await restoreBackup(present.request, doc, USER, { createArchiveTable: false });
+  assert.ok(present.inserted('Expenses_Archive'));
+
+  // A file without archived entries does not need the table
+  const plain = fromFile(buildBackup({ ...parts(), archivedExpenses: [] }));
+  const db = fakeDb({ countsQueue: [EMPTY, countBackup(plain)], tables: { importRules: 1, archive: null, rateChanges: 1 } });
+  await restoreBackup(db.request, plain, USER, { createArchiveTable: false });
+  assert.equal(db.calls.some(c => /Expenses_Archive \(/.test(c.sql)), false);
+});
+
+test('each way a restore stops has its own code', async () => {
+  const doc = fromFile();
+  const code = (promise) => promise.then(() => 'none', err => err.code);
+  assert.equal(await code(restoreBackup(fakeDb({ countsQueue: [{ ...EMPTY, expenses: 1 }] }).request, doc, USER)), 'occupied');
+  assert.equal(await code(restoreBackup(fakeDb({ countsQueue: [EMPTY], tables: { importRules: null, archive: 1, rateChanges: 1 } }).request, doc, USER)), 'schema');
+  assert.equal(await code(restoreBackup(fakeDb({ countsQueue: [EMPTY], types: ['Expense'] }).request, doc, USER)), 'schema');
+  assert.equal(await code(restoreBackup(fakeDb({ countsQueue: [EMPTY, { ...countBackup(doc), goals: 0 }] }).request, doc, USER)), 'mismatch');
+});

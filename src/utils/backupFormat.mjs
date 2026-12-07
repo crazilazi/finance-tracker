@@ -3,7 +3,8 @@
 // One JSON document holding everything a user has entered: categories (with
 // budgets, their budget history and card days), expenses, savings goals, loans with their
 // prepayments and rate changes, statement import rules, rows moved to
-// Expenses_Archive, Net Worth accounts with their balances, and settings. Written by GET /api/backup, read by scripts/restore-backup.js.
+// Expenses_Archive, Net Worth accounts with their balances, and settings. Written by GET /api/backup, read by
+// scripts/restore-backup.js and POST /api/backup/restore (lib/db/restoreBackup.mjs).
 //
 // This file is .mjs and imports nothing so that the API route, the restore
 // script and the tests can all load it as it is.
@@ -30,6 +31,24 @@ export function settingsForBackup(settings) {
   const { unlockPinHash, ...privacy } = settings.privacy || {};
   void unlockPinHash;
   return { ...settings, privacy };
+}
+
+/**
+ * The settings the app takes from a backup file: only the privacy choices it
+ * knows, each checked the way saving them in Settings checks it. Anything
+ * else in the file's settings is left out, and so is a PIN hash (a backup
+ * never has one; the account keeps its own). Returns null when the file has
+ * no settings.
+ */
+export function settingsForRestore(settings) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
+  const from = settings.privacy && typeof settings.privacy === 'object' ? settings.privacy : {};
+  const privacy = {};
+  if (['hidden', 'demo', 'real'].includes(from.defaultMode)) privacy.defaultMode = from.defaultMode;
+  if (typeof from.maskCategoryNames === 'boolean') privacy.maskCategoryNames = from.maskCategoryNames;
+  if (Number.isInteger(from.unlockMinutes) && from.unlockMinutes >= 0 && from.unlockMinutes <= 240) privacy.unlockMinutes = from.unlockMinutes;
+  if (Number.isSafeInteger(from.demoSeed) && from.demoSeed >= 0) privacy.demoSeed = from.demoSeed;
+  return { privacy };
 }
 
 /**

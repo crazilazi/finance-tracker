@@ -10,6 +10,7 @@ import { loanBalanceAt, isValidGroup } from '../../utils/netWorth.mjs';
 import { projectedCompletion, monthlyNeeded } from '../../utils/goalMath';
 import { detectYearlyItems, nextDueDate, daysUntil } from '../../utils/cadence';
 import { parseFyFilter } from '../../utils/period.mjs';
+import { restoreBackup, accountCounts, hasData } from './restoreBackup.mjs';
 
 let poolPromise = null;
 
@@ -1764,6 +1765,40 @@ export async function deleteImportRule(config, id, userId) {
   const res = await req.query('DELETE FROM ImportRules WHERE id = @id AND user_id = @userId');
   if (!res.rowsAffected[0]) throw httpError(404, 'Rule not found');
   return { success: true, deleted: true };
+}
+
+// ---- Restore (POST /api/backup/restore; the work is in ./restoreBackup.mjs) -----
+
+/** What the account holds now: { counts, occupied }, counts shaped like countBackup(). */
+export async function getAccountCounts(config, userId) {
+  const pool = await getPool(config);
+  const { counts } = await accountCounts(() => pool.request(), userId);
+  return { counts, occupied: hasData(counts) };
+}
+
+/**
+ * Makes the account hold what the backup holds, in one transaction, and
+ * resolves to the counts found afterwards. With `rehearse` everything is done
+ * and checked, then rolled back, so a restore can be tried without changing
+ * anything. Rejects with a coded error (see restoreBackup) when it cannot go
+ * ahead; nothing is changed then either.
+ *
+ * The app's database login may not create tables, so a file with archived
+ * entries is refused when the database has no Expenses_Archive table.
+ */
+export async function restoreUserBackup(config, userId, doc, { replace = false, rehearse = false, cleanSettings = null } = {}) {
+  const pool = await getPool(config);
+  const transaction = new mssql.Transaction(pool);
+  await transaction.begin();
+  try {
+    const counts = await restoreBackup(() => new mssql.Request(transaction), doc, userId, { replace, createArchiveTable: false, cleanSettings });
+    if (rehearse) await transaction.rollback();
+    else await transaction.commit();
+    return counts;
+  } catch (err) {
+    try { await transaction.rollback(); } catch (_) { /* already rolled back */ }
+    throw err;
+  }
 }
 
 // ---- Backup (GET /api/backup; shaped by utils/backupFormat.mjs) ----------------

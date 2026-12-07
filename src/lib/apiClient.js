@@ -75,6 +75,6 @@ export async function apiFetch(url, options = {}) {
     if (e.secondStep) announceSecondStep();
     throw e;
   }
-  if (!res.ok) { const e = new Error(body?.error || `Request failed (${res.status})`); e.status = res.status; e.mode = mode; e.retryAt = body?.retryAt || null; throw e; }
+  if (!res.ok) { const e = new Error(body?.error || `Request failed (${res.status})`); e.status = res.status; e.mode = mode; e.retryAt = body?.retryAt || null; e.problems = Array.isArray(body?.problems) ? body.problems : null; throw e; }
   return { body, mode };
 }
