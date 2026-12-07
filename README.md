@@ -118,7 +118,7 @@ Recording an entry and paying it are separate steps. An EMI created at the start
 ## 🚀 Getting Started
 
 ### 1. Prerequisites & Installation
-Requires Node.js 22 LTS. Clone the repository and install from the lockfile (the same command CI uses):
+Requires Node.js 24 LTS. Clone the repository and install from the lockfile (the same command CI uses):
 ```bash
 git clone https://github.com/crazilazi/finance-tracker.git
 cd finance-tracker
@@ -249,9 +249,9 @@ The deploy workflow runs them after the build.
 
 The application is specifically optimized for **Azure App Service Linux** using a **Next.js Standalone** build.
 
-1. **Azure Web App Setup**: Create an App Service running Node.js 22 LTS. Set the **Startup Command** to `node server.js` and add `PORT=8080` to your Application Settings, along with `DATABASE_URL` (the least-privilege `tracker_app` login, not the admin), `JWT_SECRET`, `APP_BASE_URL`, the GitHub OAuth settings and `DEMO_SECRET`. `ALLOWED_GITHUB_IDS` is optional: without it only the owner can sign in.
+1. **Azure Web App Setup**: Create an App Service running Node.js 24 LTS (`NODE|24-lts`). Set the **Startup Command** to `node server.js` and add `PORT=8080` to your Application Settings, along with `DATABASE_URL` (the least-privilege `tracker_app` login, not the admin), `JWT_SECRET`, `APP_BASE_URL`, the GitHub OAuth settings and `DEMO_SECRET`. `ALLOWED_GITHUB_IDS` is optional: without it only the owner can sign in.
 2. **GitHub Actions**: The repository includes a ready-to-go `.github/workflows/develop_tracker.yml` CI/CD pipeline.
-3. **Artifact Zipping**: The workflow installs with `npm ci` on Node 22, builds the highly optimized `.next/standalone` directory, zips it locally on the build server to bypass Azure hidden-file strictness, and uses OIDC to deploy directly to your App Service.
+3. **Artifact Zipping**: The workflow installs with `npm ci` on Node 24, builds the highly optimized `.next/standalone` directory, zips it locally on the build server to bypass Azure hidden-file strictness, and uses OIDC to deploy directly to your App Service.
 4. **Time zone**: Add the Application Setting `TZ=Asia/Kolkata`. App Service runs in UTC by default, which would make budgets, reminders and the This Month checklist switch months at 05:30 IST instead of midnight. Check it from the Kudu SSH console with `date`.
 
 ---
