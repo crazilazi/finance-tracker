@@ -26,7 +26,13 @@ export default function UnlockDialog() {
   const hasPin = !!p.hasPin;
   const disabled = minutes === 0;
 
-  useEffect(() => { if (open) setPin(''); }, [open]);
+  // Start with an empty PIN each time the dialog opens. Adjusted during
+  // render (not in an effect) when `open` changes.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setPin('');
+  }
 
   // Whether to offer the passkey button: the account has a registered device
   // and this browser can talk to one. The button shows at once when this

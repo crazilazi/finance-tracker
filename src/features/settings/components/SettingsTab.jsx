@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { App, Card, Radio, Switch, InputNumber, Input, Button, Alert, Divider, Tag, Space, Popconfirm } from 'antd';
 import { LockOutlined, ReloadOutlined, SaveOutlined, LogoutOutlined, DownloadOutlined } from '@ant-design/icons';
@@ -15,6 +15,14 @@ const MODE_HELP = {
   real: 'Real data without unlocking. Only choose this on a device nobody else uses.',
 };
 
+// The form's values for the saved privacy settings, with the defaults filled in
+const formFrom = (saved) => ({
+  defaultMode: saved.defaultMode || 'hidden',
+  maskCategoryNames: !!saved.maskCategoryNames,
+  unlockMinutes: saved.unlockMinutes ?? 15,
+  demoSeed: saved.demoSeed ?? 20260912,
+});
+
 export default function SettingsTab() {
   const dispatch = useDispatch();
   const settings = useSelector(s => s.expenses.settings);
@@ -22,9 +30,19 @@ export default function SettingsTab() {
   const can = useSelector(selectCan);
 
   const saved = settings?.privacy || {};
-  const [form, setForm] = useState({ defaultMode: 'hidden', maskCategoryNames: false, unlockMinutes: 15, demoSeed: 20260912 });
+  const [form, setForm] = useState(() => formFrom(saved));
   const [pin, setPin] = useState('');
   const [clearPin, setClearPin] = useState(false);
+  // Whenever the settings arrive or change (first load, a save, a lock or
+  // unlock), the form goes back to what is saved and the PIN fields empty.
+  // Adjusted during render (not in an effect) when the settings object changes.
+  const [seenSettings, setSeenSettings] = useState(settings);
+  if (settings !== seenSettings) {
+    setSeenSettings(settings);
+    setForm(formFrom(saved));
+    setPin('');
+    setClearPin(false);
+  }
   const { message } = App.useApp();
   const [backupBusy, setBackupBusy] = useState(false);
 
@@ -50,17 +68,6 @@ export default function SettingsTab() {
       setBackupBusy(false);
     }
   };
-
-  useEffect(() => {
-    setForm({
-      defaultMode: saved.defaultMode || 'hidden',
-      maskCategoryNames: !!saved.maskCategoryNames,
-      unlockMinutes: saved.unlockMinutes ?? 15,
-      demoSeed: saved.demoSeed ?? 20260912,
-    });
-    setPin('');
-    setClearPin(false);
-  }, [settings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The server only returns the demo seed to an unlocked tab. Without it the
   // seed must never be sent, or saving would overwrite it with the default.

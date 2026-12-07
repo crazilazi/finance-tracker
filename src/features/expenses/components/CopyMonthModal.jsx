@@ -27,8 +27,15 @@ export default function CopyMonthModal({ open, onClose }) {
   // Load the whole source month. apiFetch sends this tab's unlock grant, so an
   // unlocked tab gets real amounts. Hidden or demo amounts are never offered for
   // copying: they would be saved as ₹0 or as fake numbers. Reloads on lock/unlock.
+  // Clearing the source month empties the list: adjusted during render (not in
+  // the effect) when the chosen month changes.
+  const [seenSource, setSeenSource] = useState(sourceMonth);
+  if (sourceMonth !== seenSource) {
+    setSeenSource(sourceMonth);
+    if (!sourceMonth) { setItems([]); setSourceLocked(false); }
+  }
   useEffect(() => {
-    if (!sourceMonth) { setItems([]); setSourceLocked(false); return undefined; }
+    if (!sourceMonth) return undefined;
     let cancelled = false;
     apiFetch(`/api/expenses?filter=${encodeURIComponent(sourceMonth)}&export=true`)
       .then(({ body }) => {

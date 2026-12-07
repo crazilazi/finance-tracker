@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Card, Button, InputNumber, Progress, Tag, Collapse, Spin, Tooltip, Popconfirm } from 'antd';
 import { LeftOutlined, RightOutlined, CheckCircleFilled, PlusOutlined, ThunderboltOutlined, SettingOutlined, CheckOutlined } from '@ant-design/icons';
@@ -42,12 +42,17 @@ export default function ThisMonthCard({ compact = false }) {
 
   const fmt = (n) => hideAmounts ? '₹•••••' : '₹' + Math.round(n || 0).toLocaleString('en-IN');
 
-  useEffect(() => {
-    if (!summary) return;
-    const next = {};
-    summary.items.forEach(i => { if (!i.recorded) next[i.categoryId] = i.suggestedAmount ?? null; });
-    setDrafts(next);
-  }, [summary]);
+  // Fresh suggested amounts whenever a new summary arrives. Adjusted during
+  // render (not in an effect) when the summary object changes.
+  const [seenSummary, setSeenSummary] = useState(null);
+  if (summary !== seenSummary) {
+    setSeenSummary(summary);
+    if (summary) {
+      const next = {};
+      summary.items.forEach(i => { if (!i.recorded) next[i.categoryId] = i.suggestedAmount ?? null; });
+      setDrafts(next);
+    }
+  }
 
   const missing = useMemo(() => (summary?.items || []).filter(i => !i.recorded), [summary]);
 

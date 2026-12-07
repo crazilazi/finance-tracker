@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { Modal, Form, Input, DatePicker, InputNumber, Select, Tag, Button, Alert, Row, Col, Checkbox, AutoComplete, Switch } from 'antd';
 import { ThunderboltOutlined, CheckCircleOutlined, InfoCircleOutlined } from '@ant-design/icons';
@@ -26,17 +26,30 @@ export default function ExpenseModal({ open, onClose, editRecord, preset = null 
   const [isRangeMode, setIsRangeMode] = useState(false);
 
   const [nlpText, setNlpText] = useState('');
-  const [nlpParsed, setNlpParsed] = useState(null);
 
   const isEdit = !!editRecord;
 
   // Extract unique categories from analytics (server-provided)
   const knownCategories = allCategories;
 
+  // What the quick-entry text means, worked out from the text as it is typed
+  const nlpParsed = useMemo(
+    () => (nlpText.trim().length >= 3 ? parseNLPInput(nlpText, knownCategories) : null),
+    [nlpText, knownCategories]
+  );
+
+  // Each time the form opens, or is handed another entry or preset while open,
+  // it starts in single-month mode with an empty quick-entry box. Adjusted
+  // during render (not in an effect); the effect below fills the fields.
+  const [seen, setSeen] = useState({ open: false, editRecord: null, preset: null });
+  if (seen.open !== open || seen.editRecord !== editRecord || seen.preset !== preset) {
+    setSeen({ open, editRecord, preset });
+    if (open) { setIsRangeMode(false); setNlpText(''); }
+  }
+
   // Sync edit mode pre-fill
   useEffect(() => {
     if (open) {
-      setIsRangeMode(false);
       if (isEdit && editRecord) {
         form.setFieldsValue({
           month: dayjs(editRecord.month, 'YYYY-MM'),
@@ -62,8 +75,6 @@ export default function ExpenseModal({ open, onClose, editRecord, preset = null 
           paid: defaultPaidForMonth(dayjs().format('YYYY-MM')),
         });
       }
-      setNlpText('');
-      setNlpParsed(null);
     }
   }, [open, editRecord, isEdit, form, preset]);
 
@@ -73,16 +84,6 @@ export default function ExpenseModal({ open, onClose, editRecord, preset = null 
     if (!open || isEdit || !selectedMonth || form.isFieldTouched('paid')) return;
     form.setFieldsValue({ paid: defaultPaidForMonth(selectedMonth.format('YYYY-MM')) });
   }, [open, isEdit, selectedMonth, form]);
-
-  // NLP Parser trigger
-  useEffect(() => {
-    if (nlpText.trim().length >= 3) {
-      const parsed = parseNLPInput(nlpText, knownCategories);
-      setNlpParsed(parsed);
-    } else {
-      setNlpParsed(null);
-    }
-  }, [nlpText, knownCategories]);
 
   // Apply NLP Parsed data
   const handleApplyNLP = () => {
@@ -94,7 +95,6 @@ export default function ExpenseModal({ open, onClose, editRecord, preset = null 
         type: nlpParsed.type
       });
       setNlpText('');
-      setNlpParsed(null);
     }
   };
 
@@ -110,7 +110,6 @@ export default function ExpenseModal({ open, onClose, editRecord, preset = null 
           type: nlpParsed.type
         });
         setNlpText('');
-        setNlpParsed(null);
         // Wait brief millisecond for form state sync, then submit
         setTimeout(() => {
           form.submit();
