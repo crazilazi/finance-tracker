@@ -12,7 +12,7 @@ import nextCoreWebVitals from 'eslint-config-next/core-web-vitals';
  */
 const config = [
   {
-    ignores: ['.next/**', 'node_modules/**', 'public/sw.js', 'public/workbox-*.js', 'scripts/**'],
+    ignores: ['.next/**', 'node_modules/**', 'public/sw.js', 'public/workbox-*.js', 'public/worker-*.js', 'scripts/**'],
   },
   ...nextCoreWebVitals,
   {

@@ -86,12 +86,13 @@ A state-of-the-art, highly intuitive user-scoped financial analytics platform bu
 - **Two-step sign-in.** Once a PIN is set, GitHub alone no longer opens the app. After the GitHub sign-in a **One more step** screen asks for the PIN, or for a registered fingerprint, face or screen lock, and until that is given the server answers every request with `401` (`secondStep: true`): no names, no entries, no settings. The same proof also unlocks the tab, so you are not asked twice in a row. A sign-in lasts 30 days on a device; **Log out** and **Sign out other devices** end it sooner. Things to know: without a PIN there is no second step; setting a PIN puts every other signed-in device behind the second step at once; wrong PINs here count against the same limit as unlocking; and if the PIN is forgotten and no registered device is at hand, the way back in is `node scripts/reset-pin.js --github-id <number>`, which removes the PIN and signs every device out (it needs the database admin login in `.env`).
 - **Fingerprint or face unlock.** With a PIN set, Settings → **Fingerprint or face unlock** → **Add this device** registers the device in hand (a passkey, through the browser's WebAuthn API). The unlock dialog then offers **Use fingerprint, face or screen lock** next to the PIN field. The device signs a one-time challenge with a key that never leaves it; the server stores only the public key, requires that the fingerprint, face or screen lock was really asked for, and accepts each answer once. The PIN keeps working and is the way in on a device that is not registered. Things to know: anyone who can get past the device's screen lock can unlock with it; phones and browsers often keep the passkey in a password manager (iCloud Keychain, Google Password Manager) that copies it to your other devices, and such registrations are marked in the list; it works while PIN entry is paused after wrong PINs; a registration is tied to the site's address (the host name in `APP_BASE_URL`, or the address the request came to when that is not set), so after a change of address the devices have to be added again; it needs HTTPS (or `localhost`); and registrations are not part of a backup, and a restore leaves them as they are. Needs migration `013_unlock_passkeys.sql`; until it has run, the card says so and PIN unlock is unaffected.
 - **Safe writes.** While hidden you can still add entries you type yourself, but existing rows are never touched: creating an entry for a month and category that already has one is refused with `409`, and **Fill all missing** skips those rows and tells you how many it skipped. Editing, deleting, bulk sync and undo need an unlock. In demo mode every change is refused with `423 Locked`.
-- **Settings tab**: default mode, mask category names, unlock window, PIN, fingerprint or face unlock, demo-seed reshuffle.
+- **Settings tab**: default mode, mask category names, unlock window, PIN, fingerprint or face unlock, push reminders, demo-seed reshuffle.
 - **Loans**: principal, rate, tenure and start month give outstanding balance, payoff date, interest paid, an amortisation chart, recorded prepayments, a what-if prepayment slider and a "which loan to prepay first" ranking.
 - **Rate changes**: for a floating-rate loan, open **Rate changes** on the loan and record the new rate from the month it applies, with what the bank did: **Same EMI** (the loan runs longer or shorter) or **Reset EMI** (the EMI is worked out again for the months that remain). The balance, payoff date, interest and the prepayment what-if all follow. The loan warns you when the EMI no longer covers the interest. Needs migration `010_loan_rate_changes` (`node scripts/migrate-to-sql.js`); until it has run, loans work as before and recording a rate change is refused with a message saying so.
 - **Goals**: link a savings target to a category; progress, six-month average contribution, projected completion and the monthly amount needed to hit a target month.
 - **Net Worth** (its own tab, `G` then `N`): what you own minus what you owe. Add an account for each thing you own (bank account, mutual funds, PF, property, gold) or owe (credit card dues, a loan from a friend), and record its balance for a month whenever it changes; months in between keep the last balance. Loans from the Loans tab are counted on their own, from their schedules, so do not add them again. The tab shows net worth, assets and liabilities now, the change since last month, and a chart over 1, 2 or 5 years. Balances are what you type: nothing is fetched from a bank or the market, and savings entries are not added up into it. Recording a balance and deleting an account need an unlocked tab; a locked tab shows the accounts without amounts. Deleting an account removes its balances from the history, so set a closed account's balance to 0 instead. Needs migration `012_net_worth.sql` (`node scripts/migrate-to-sql.js`); until it has run, the tab says so and the rest of the app is unaffected.
 - **Budgets & Upcoming** on the dashboard: spent vs budget per category with 80%/100% alerts, yearly items detected from your history, credit-card due dates, and an income nudge when no salary has been recorded.
+- **Push reminders** (optional): Settings → **Reminders on your devices** → **Turn on for this device** makes the device show a notification when a card bill is 3 days away, 1 day away and due; when a yearly payment is due next month and again in its month; when a category reaches 80% of its budget and when it goes over; and from the 15th, and again in the last three days of the month, while entries are still unpaid. Each of those moments is announced once, and everything new on a day arrives as one notification. A notification never contains an amount, and contains no names either while **mask category names** is on, because it can be read on a locked screen. Each device is turned on by itself; **Send a test** shows that notifications arrive. Things to know: reminders are checked once a day by a scheduled job, not at the moment something changes; an iPhone or iPad only gets them when the app has been added to the Home Screen and is opened from there (iOS 16.4 or later); a device that stops accepting notifications is taken off the list the next time something is sent to it; and nothing is sent until the server has its keys and the daily job is switched on, see [Push reminders](#-push-reminders-optional). Needs migration `014_push_reminders.sql`; until it has run, the card says so.
 - **Budget history** (Categories → **Budget history**, or **History** on the dashboard's budget card): what each category spent against the budget it had in each of the last 6, 12 or 24 months, with how many finished months went over. A budget changed in Categories applies from the current month on; earlier months keep the budget they had. Click a month in the history to set the budget from that month on, or to remove a change. **Add a budget** under the table gives a category its first budget, from any of the months shown; it does the same as the Budget column of Categories, which is hidden on narrow screens. It needs an unlocked tab and migration `011_category_budgets.sql`. Budgets that already existed when the migration ran are shown from the category's first entry, because their earlier values were never recorded. Merging a category into another keeps the target's budget history and drops the source's. There is no rollover of unspent budget.
 
 ### ✅ 12. Mark as Paid
@@ -167,6 +168,27 @@ ALLOWED_GITHUB_IDS=
 # A long, random string that keys the fake numbers shown in demo mode.
 # Falls back to JWT_SECRET when empty. Changing it reshuffles every user's demo numbers.
 DEMO_SECRET=
+
+# ----------------------------------------
+# 🔔 Push reminders (optional)
+# ----------------------------------------
+# The key pair that identifies this server to the browsers' push services.
+# Create one with: npx web-push generate-vapid-keys
+# Keep the pair: with a new one, every device has to be removed and turned on again.
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+
+# Who a push service can contact about this sender: an https: or mailto: address.
+# Defaults to APP_BASE_URL.
+VAPID_SUBJECT=
+
+# A long random string, at least 32 characters. The daily job presents it to
+# POST /api/cron/reminders. Without it that address answers 404.
+CRON_SECRET=
+
+# Extra push service hosts to allow, comma separated. Only needed for a browser
+# whose push service is not one of Google's, Apple's, Mozilla's or Microsoft's.
+PUSH_ENDPOINT_HOSTS=
 ```
 
 ### 3. Database Initialization
@@ -253,6 +275,26 @@ The application is specifically optimized for **Azure App Service Linux** using 
 2. **GitHub Actions**: The repository includes a ready-to-go `.github/workflows/develop_tracker.yml` CI/CD pipeline.
 3. **Artifact Zipping**: The workflow installs with `npm ci` on Node 24, builds the highly optimized `.next/standalone` directory, zips it locally on the build server to bypass Azure hidden-file strictness, and uses OIDC to deploy directly to your App Service.
 4. **Time zone**: Add the Application Setting `TZ=Asia/Kolkata`. App Service runs in UTC by default, which would make budgets, reminders and the This Month checklist switch months at 05:30 IST instead of midnight. Check it from the Kudu SSH console with `date`.
+
+
+### 🔔 Push reminders (optional)
+
+Reminders stay off until all four of these are done. Until then the Settings card says what is missing and nothing is sent.
+
+1. **Database**: run `node scripts/migrate-to-sql.js` (migration `014_push_reminders.sql`).
+2. **Keys**: run `npx web-push generate-vapid-keys` once and add the two values as the Application Settings `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`. The private key is a secret. `APP_BASE_URL` must be set to the site's `https://` address (or set `VAPID_SUBJECT`): push services want to know who is sending, and Apple's may refuse a `localhost` address.
+3. **Secret for the daily job**: add the Application Setting `CRON_SECRET`, a random string of at least 32 characters (`openssl rand -hex 32`).
+4. **Schedule**: in the GitHub repository, under Settings → Secrets and variables → Actions, add the secrets `REMINDERS_URL` (`https://<your app>/api/cron/reminders`) and `CRON_SECRET` (the same value as in step 3). `.github/workflows/reminders.yml` then calls the app once a day at about 08:07 Indian time, trying up to four times when the app or the database is slow to wake. Run it by hand from the Actions tab (**Reminders** → **Run workflow**) to try it. Any other scheduler works as well: it is one `POST` with the header `Authorization: Bearer <CRON_SECRET>`, and calling it more than once a day announces nothing twice.
+
+Then turn reminders on in Settings on each device, and use **Send a test**.
+
+Things to know:
+
+- **The daily call wakes the database.** On Azure SQL serverless the database then runs until it pauses again. On the free offer that is at least 15 minutes a day counted against the monthly allowance of 100,000 vCore seconds, and with the offer's *auto-pause until next month* setting the database, and with it the app, is unavailable for the rest of the month once the allowance is used up. On the database this was written for, one wake used about 700 vCore seconds, so a daily run is roughly a fifth of the allowance. Check what is left under the database's metrics (**Free amount remaining**) after the first weeks, and do not add more runs per day without doing that sum.
+- **GitHub's schedule is best effort.** A run can start late, runs only from the default branch, and in a public repository the schedule is switched off after 60 days without repository activity (GitHub sends an email; re-enable it on the Actions tab). A reminder whose day was missed is sent on the next run if it still applies.
+- **The address that sends is fixed to known push services.** A device's subscription is an address at its browser maker's push service, and the server only ever sends to Google's, Apple's, Mozilla's and Microsoft's (`src/utils/pushSubscription.mjs`). A browser that uses another service is refused with a message naming the host, which can then be added with `PUSH_ENDPOINT_HOSTS`.
+- **What the push services see.** The message is encrypted for the device; the push service sees that this server sent something to that device, and when, not what it says.
+- **Not in a backup.** Subscriptions belong to a device and a site address, so a restore leaves them as they are.
 
 ---
 
