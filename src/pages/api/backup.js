@@ -7,7 +7,8 @@ import { buildBackup, backupFileName } from '../../utils/backupFormat.mjs';
  * GET /api/backup
  * Everything the user has entered, as one JSON document (see utils/backupFormat.mjs).
  * It holds real amounts, so it is only served to an unlocked tab; a locked or
- * demo tab gets 423. Restoring is done with scripts/restore-backup.js.
+ * demo tab gets 423. Restoring is done with POST /api/backup/restore, or with
+ * scripts/restore-backup.js.
  */
 export default async function handler(req, res) {
   if (req.method !== 'GET') { methodNotAllowed(res, ['GET']); return; }

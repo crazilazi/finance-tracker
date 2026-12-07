@@ -7,6 +7,7 @@ import { apiFetch } from '../../../lib/apiClient';
 import { backupFileName } from '../../../utils/backupFormat.mjs';
 import PasskeysCard from './PasskeysCard';
 import PushCard from './PushCard';
+import RestoreBackup from './RestoreBackup';
 
 const MODE_HELP = {
   hidden: 'Every amount is removed before it leaves the server. Charts keep their shape, numbers show as ₹•••••.',
@@ -213,14 +214,26 @@ export default function SettingsTab() {
           <div style={{ flex: '1 1 320px' }}>
             <div className="font-semibold text-sm">Download everything as one file</div>
             <div className="text-xs text-gray-400">
-              Categories with their budgets, every entry, goals, loans and prepayments, import rules, archived years and these settings.
-              The PIN is not included. The file holds your real amounts and is not encrypted, so keep it somewhere private.
-              To restore from it, run <code>node scripts/restore-backup.js</code> (see the README).
+              Categories with their budgets, every entry, goals, loans and prepayments, net worth, import rules, archived years and your settings.
+              The PIN is not included. The file holds real amounts and is not encrypted, so keep it somewhere private.
             </div>
           </div>
           <Button icon={<DownloadOutlined />} onClick={downloadBackup} loading={backupBusy}>
             Download backup
           </Button>
+        </div>
+
+        <Divider style={{ margin: '14px 0' }} />
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 320px' }}>
+            <div className="font-semibold text-sm">Restore from a backup file</div>
+            <div className="text-xs text-gray-400">
+              Puts the account back to what a backup file holds. Choosing a file only checks it and shows what it contains;
+              nothing changes until you confirm. Restoring replaces everything in the account, so anything entered after the backup is lost.
+            </div>
+          </div>
+          <RestoreBackup />
         </div>
       </Card>
 
